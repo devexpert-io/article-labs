@@ -20,6 +20,7 @@ Propuesto por Nino el 28-nov, que lo enseña así en la sesión 2 de AI Expert. 
 - **Usuario simulado en el método 11:** además de la hoja de decisiones, responde a los tres checkpoints (aprueba la propuesta, confirma el resumen de apply y da la validación funcional final). Cada checkpoint cuenta como aprobación pedida.
 - **Qué se mide:** cuánto cambia lo que sale entre generaciones (ficheros, líneas, secciones, si incluyen escenarios Given/When/Then, preguntas al usuario y aprobación humana antes de implementar), el tiempo y los tokens, y la comparación con `feature-spec`, que lo junta todo en un solo fichero.
 - **Qué sale de aquí:** una de las tres generaciones, elegida antes de ver el experimento 2 y con el motivo escrito, queda congelada como método 11.
+- **Hecho el 29-nov:** resultados en [resultados/exp1](resultados/exp1/README.md). Congelada gen-2 (la mediana en líneas) en `metodos/11-sdd-propio/`.
 
 ## Experimento 2: los métodos sobre los mismos encargos
 
