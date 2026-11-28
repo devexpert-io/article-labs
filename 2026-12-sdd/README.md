@@ -10,7 +10,17 @@ Experimento del artículo de DevExpert sobre spec-driven development en 2026 (28
 
 Claude Code 2.1.332 con Opus 5.5, por suscripción (no por API). Un solo agente y un solo modelo para que la única variable sea el método. Cada ejecución arranca sin la configuración del usuario (ni instrucciones globales, ni skills, ni MCP, `~/.claude` propio por ejecución) y en una caja que solo deja escribir en su carpeta de trabajo, como en los laboratorios de [subagentes](../2026-11-subagentes) y [skills](../2026-11-skills). Límite conocido: no medimos Codex ni OpenCode. Se dice en el artículo.
 
-### Los métodos (10)
+### Experimento 1: crear tu propio SDD con skills
+
+Propuesto por Nino el 28-nov, que lo enseña así en la sesión 2 de AI Expert. Antes de comparar métodos, se generan las skills de un SDD propio (`sdd-propose`, `sdd-apply` y `sdd-archive`, con `spec.md`, `design.md` y `tasks.md` por feature y una carpeta `_archive/`) a partir del prompt maestro de la clase (Rol, Tarea, Contexto, Audiencia y Salida), con Claude Code y Opus 5.5.
+
+- **Tres generaciones independientes** con el mismo prompt, cada una en una sesión limpia.
+- **Qué se mide:** cuánto cambia lo que sale entre generaciones (ficheros, líneas, secciones, si incluyen escenarios Given/When/Then, preguntas al usuario y aprobación humana antes de implementar), el tiempo y los tokens, y la comparación con `feature-spec`, que lo junta todo en un solo fichero.
+- **Qué sale de aquí:** una de las tres generaciones, elegida antes de ver el experimento 2 y con el motivo escrito, queda congelada como método 11.
+
+## Experimento 2: los métodos sobre los mismos encargos
+
+### Los métodos (11)
 
 | # | Método | Familia | Versión | Cómo se ejecuta |
 |---|---|---|---|---|
@@ -24,6 +34,7 @@ Claude Code 2.1.332 con Opus 5.5, por suscripción (no por API). Un solo agente 
 | 8 | `/goal` | resultado verificable | nativo | El encargo como objetivo con su condición de parada, escrita solo con lo que dice el encargo |
 | 9 | Development-Driven Specs | spec destilada al final | idea de [ensemble](https://github.com/waywardgeek/ensemble) | Ronda 1 con el agente, se destila `SPEC.md`, y un agente nuevo reimplementa desde `SPEC.md` sobre la semilla. Se mide la ronda 2 |
 | 10 | `build-brief` + `feature-spec` (método DevExpert completo) | entrevista + SDD ligero | harness-starter e578779 | `build-brief` en modo feature significativa (pregunta de una en una, con respuesta recomendada, y actualiza `domain-model.md` y `risks-and-open-questions.md`), después la entrada de `feature_list.json`, `feature-spec` e implementación en una sesión nueva |
+| 11 | SDD propio (experimento 1) | SDD hecho a medida | skills generadas en el experimento 1 | `sdd-propose`, revisión, `sdd-apply` y `sdd-archive` |
 
 Fuera, con el motivo: Spec Kit (decisión de Antonio del 27-nov: el más caro según Uvik y ya representado por OpenSpec), VSDD (sin herramienta oficial, pide otra familia de modelos y verificación formal), EDD y Hive (sirven para construir agentes), Conductor, SPDD, PDD e Intent-Driven (variantes de SDD o paraguas sin implementación estable).
 
@@ -44,11 +55,11 @@ Las decisiones, sus respuestas y los tests se escriben en `ocultos/` antes del p
 
 ### El usuario simulado
 
-Los métodos que preguntan (plan, grilling, `build-brief`, OpenSpec, ODD, compound) reciben respuestas de un usuario simulado: Sonnet 5.5 con la hoja de decisiones del encargo. Solo responde a lo que se le pregunta y con la respuesta de la hoja. Lo que no está en la hoja se responde "decide tú", y se cuenta. Aprueba los planes y las specs sin pedir cambios, salvo que contradigan la hoja. Así todos los métodos reciben la misma información y nadie recibe lo que no pide.
+Los métodos que preguntan (plan, grilling, `build-brief`, SDD propio, OpenSpec, ODD, compound) reciben respuestas de un usuario simulado: Sonnet 5.5 con la hoja de decisiones del encargo. Solo responde a lo que se le pregunta y con la respuesta de la hoja. Lo que no está en la hoja se responde "decide tú", y se cuenta. Aprueba los planes y las specs sin pedir cambios, salvo que contradigan la hoja. Así todos los métodos reciben la misma información y nadie recibe lo que no pide.
 
 ### Repeticiones y total
 
-10 métodos × 4 encargos × 3 repeticiones = **120 ejecuciones**, cada una desde la semilla limpia. Compound engineering tiene además una variante encadenada (los 4 encargos seguidos sobre el mismo repo, 3 veces) para ver si `/ce-compound` ayuda al siguiente: 12 ejecuciones más.
+11 métodos × 4 encargos × 3 repeticiones = **132 ejecuciones**, cada una desde la semilla limpia. Compound engineering tiene además una variante encadenada (los 4 encargos seguidos sobre el mismo repo, 3 veces) para ver si `/ce-compound` ayuda al siguiente: 12 ejecuciones más.
 
 ### Qué se mide
 
@@ -61,7 +72,7 @@ Los métodos que preguntan (plan, grilling, `build-brief`, OpenSpec, ODD, compou
 
 ### Ejecución
 
-Runner reanudable en una sesión de `tmux`, con 2 o 3 ejecuciones en paralelo según la cuota. Piloto antes del lote: un encargo con los 10 métodos, para comprobar que cada método se ejecuta como dice su documentación y que el usuario simulado no filtra respuestas.
+Runner reanudable en una sesión de `tmux`, con 2 o 3 ejecuciones en paralelo según la cuota. Piloto antes del lote: un encargo con los 11 métodos, para comprobar que cada método se ejecuta como dice su documentación y que el usuario simulado no filtra respuestas.
 
 ## Limitaciones previstas
 
