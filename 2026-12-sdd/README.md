@@ -14,7 +14,10 @@ Claude Code 2.1.332 con Opus 5.5, por suscripción (no por API). Un solo agente 
 
 Propuesto por Nino el 28-nov, que lo enseña así en la sesión 2 de AI Expert. Antes de comparar métodos, se generan las skills de un SDD propio (`sdd-propose`, `sdd-apply` y `sdd-archive`, con `spec.md`, `design.md` y `tasks.md` por feature y una carpeta `_archive/`) a partir del prompt maestro de la clase (Rol, Tarea, Contexto, Audiencia y Salida), con Claude Code y Opus 5.5.
 
-- **Tres generaciones independientes** con el mismo prompt, cada una en una sesión limpia.
+- **El prompt**, tal cual lo pasó Nino el 28-nov: [prompts/prompt-maestro-sdd.md](prompts/prompt-maestro-sdd.md). Fija la estructura (`specs/<feature>/` con `spec.md` de requisitos R1… con DEBE/PUEDE/NO DEBE y escenarios DADO/CUANDO/ENTONCES, `design.md` con decisiones cerradas y `tasks.md` con tareas que citan su requisito) y tres checkpoints humanos: entrevista breve en propose si falta lo esencial, resumen y confirmación antes de tocar código en apply, y confirmación de la validación funcional antes de archivar. Apply implementa todas las tareas de una vez y para con una enmienda si la spec choca con el código.
+- **Tres generaciones independientes** con el mismo prompt, cada una en una sesión limpia sobre la semilla. Si la generación pregunta algo (el prompt lo permite ante ambigüedades), se responde "sigue con tu mejor criterio" y se cuenta.
+- **Ruta de las skills:** el prompt las crea en `.agents/skills/`, que Claude Code no carga por sí solo. Se enlazan desde `.claude/skills/` como en el harness-starter, y se dice en el artículo porque a un alumno le pasaría igual.
+- **Usuario simulado en el método 11:** además de la hoja de decisiones, responde a los tres checkpoints (aprueba la propuesta, confirma el resumen de apply y da la validación funcional final). Cada checkpoint cuenta como aprobación pedida.
 - **Qué se mide:** cuánto cambia lo que sale entre generaciones (ficheros, líneas, secciones, si incluyen escenarios Given/When/Then, preguntas al usuario y aprobación humana antes de implementar), el tiempo y los tokens, y la comparación con `feature-spec`, que lo junta todo en un solo fichero.
 - **Qué sale de aquí:** una de las tres generaciones, elegida antes de ver el experimento 2 y con el motivo escrito, queda congelada como método 11.
 
