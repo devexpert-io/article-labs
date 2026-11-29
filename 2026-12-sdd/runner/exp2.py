@@ -198,6 +198,12 @@ def encadenado(rep: int, mid: str = "07-compound") -> list[dict]:
         r = ejecutar(mid, eid, rep, desde=previo, res=res, scr=scr)
         salidas.append(r)
         print(linea(r), flush=True)
+        # Un turno que acaba con error (rc=1, por ejemplo la sesión OAuth caducada del 29-nov) deja el repo a medias:
+        # la cadena se para para no seguir sobre él. "estancado" no para: en el lote fue ce-work esperando un CI
+        # inexistente con ScheduleWakeup después de terminar el trabajo.
+        if r["fallo"] and "rc=1" in r["fallo"]:
+            print(f"cadena {rep} parada en {eid}: {r['fallo']}", flush=True)
+            break
         previo = scr / mid / eid / f"rep-{rep}" / "repo"
     return salidas
 

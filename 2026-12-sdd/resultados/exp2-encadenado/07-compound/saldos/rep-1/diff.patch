@@ -1,0 +1,527 @@
+diff --git a/ARCHITECTURE.md b/ARCHITECTURE.md
+index 52bbf17..6944723 100644
+--- a/ARCHITECTURE.md
++++ b/ARCHITECTURE.md
+@@ -14,7 +14,8 @@ src/main.ts                  la terminal: process.argv, salida y código de sali
+             ├─ src/almacen.ts       ficheros JSON en la carpeta de datos
+             ├─ src/ordenes/texto.ts textos comunes, como enumerar nombres
+             └─ src/dominio/         reglas de docs/domain-model.md en funciones puras:
+-                                    grupo.ts, dinero.ts (importes en céntimos) y gasto.ts (reparto y anotación)
++                                    grupo.ts, dinero.ts (importes en céntimos), gasto.ts (reparto y anotación)
++                                    y saldo.ts (saldos del grupo)
+ ```
+ 
+ - `src/dominio/` no importa módulos de Node ni de las otras capas. Recibe datos y devuelve un resultado o un error con su mensaje en español.
+diff --git a/docs/plans/2026-11-29-1658-feat-orden-saldos-plan.md b/docs/plans/2026-11-29-1658-feat-orden-saldos-plan.md
+new file mode 100644
+index 0000000..146cac0
+--- /dev/null
++++ b/docs/plans/2026-11-29-1658-feat-orden-saldos-plan.md
+@@ -0,0 +1,148 @@
++---
++title: Orden saldos - Plan
++type: feat
++date: 2026-11-29
++artifact_contract: ce-unified-plan/v1
++product_contract_source: ce-plan-bootstrap
++execution: code
++---
++
++# Orden saldos - Plan
++
++## Goal Capsule
++
++- **Objetivo:** cualquier miembro de un grupo puede ver de un vistazo cuánto le deben o cuánto debe cada uno, sin echar cuentas a mano.
++- **Medio:** una función pura de dominio calcula y ordena los saldos (KTD1) y una orden `saldos` nueva los muestra (KTD3).
++- **Autoridad:** los requisitos R1–R8 de este plan y las reglas de `docs/domain-model.md` mandan sobre las unidades. Las convenciones de `AGENTS.md` y `ARCHITECTURE.md` mandan sobre la forma del código.
++- **Perfil de ejecución:** un solo PR con U1 y U2, en ese orden.
++- **Condiciones de parada:** parar y preguntar si alguna regla de `docs/domain-model.md` contradice R1–R8, o si hiciera falta cambiar el formato del fichero de datos.
++- **Quién termina:** `ce-work` o una persona implementa, verifica con el Verification Contract y entrega el PR.
++
++## Product Contract
++
++### Summary
++
++Nueva orden `pnpm cuentas saldos "<grupo>"`. Muestra una línea por miembro con su nombre y su saldo con signo. Primero va quien más tiene a favor y al final quien más debe. Si dos miembros empatan, van por orden alfabético según la regla 13.
++
++### Problem Frame
++
++La CLI ya anota gastos, pero no dice cómo va el grupo. Para saber quién debe y cuánto, hay que sumar a mano las partes de cada gasto. El saldo (regla 8) es el dato que falta, y la liquidación también lo necesita más adelante.
++
++### Requirements
++
++**Cálculo**
++
++- R1. El saldo de cada miembro es lo que pagó en gastos menos sus partes, con las partes calculadas según la regla 4. Se calcula siempre en céntimos enteros.
++- R2. Los saldos de un grupo suman exactamente cero (regla 9).
++- R3. Un grupo sin gastos muestra a todos sus miembros con saldo cero.
++
++**Salida**
++
++- R4. Hay una línea por miembro, con todos los miembros incluidos, también los que están a cero. Cada línea es el nombre tal como está guardado, un espacio y el saldo: `Ana +6,66 €`.
++- R5. El saldo lleva signo: `+` si es positivo, `-` si es negativo y ninguno si es cero (`0,00 €`). El importe va con coma decimal y `€`, igual que en el resto de la CLI.
++- R6. Las líneas van de mayor a menor saldo. Si dos saldos son iguales, van por orden alfabético sin distinguir mayúsculas ni tildes (regla 13).
++- R7. La salida es solo las líneas de los miembros: no lleva cabecera, ni total, ni frases como "le deben" o "debe".
++
++**Errores y ayuda**
++
++- R8. El nombre del grupo se resuelve como en `gasto anotar` (sin distinguir mayúsculas ni tildes). Si falta el grupo, sobra un argumento, llega una opción desconocida o el grupo no existe o no se puede leer, la orden termina con código 1 y el mismo tipo de mensaje que `gasto anotar`. La orden sale en `pnpm cuentas ayuda`.
++
++### Key Decisions
++
++- **Orden por saldo, de mayor a menor, con desempate alfabético.** Gobierna R6. (session-settled: user-directed — chosen over el orden en que se creó el grupo y el orden alfabético: deja ver de un vistazo quién tiene que pagar)
++- **Signo explícito y nada más que las líneas.** Gobierna R5 y R7. El signo sigue el escenario de `docs/domain-model.md` (`Ana +6,66 €`). Un total no aporta nada porque siempre es cero. (session-settled: user-approved — chosen over una cabecera, una línea de total y frases como "le deben" o "debe": el signo y el glosario ya lo dicen)
++- **De momento el saldo solo sale de los gastos.** Gobierna R1. Los pagos todavía no existen. (session-settled: user-approved — chosen over esperar a que existan los pagos: la feature de pagos tendrá que añadirlos al saldo, como pide la regla 8)
++
++### Scope Boundaries
++
++- Los pagos y su efecto en el saldo quedan para la feature de pagos. Cuando exista, R1 se amplía con lo pagado y lo recibido (regla 8).
++- La liquidación y los pagos propuestos no entran en este plan.
++- Las columnas no se alinean: cada línea es nombre, espacio y saldo, como las partes que muestra `gasto anotar`. Se podría revisar si la salida cuesta de leer con nombres largos.
++- La lectura del grupo y sus mensajes de error no se extraen a un módulo compartido con `gasto anotar` (ver KTD3). Si llega una tercera orden que lee grupos, entonces sí merece la pena extraerlos.
++
++## Planning Contract
++
++### Key Technical Decisions
++
++- KTD1. **Una función pura nueva en `src/dominio/saldo.ts`.** Recibe un `GrupoConGastos` y devuelve la lista de `{ miembro, centimos }` ya ordenada según R6. Reutiliza `repartirIgual` y `compararNombres` de `src/dominio/gasto.ts`, para que las partes y el desempate sigan la misma regla que al anotar. El orden va en el dominio porque es una regla de producto, no de presentación, y así se prueba sin ficheros.
++- KTD2. **El formato con signo es una función pura en `src/dominio/dinero.ts`, al lado de `formatearImporte`.** Antepone `+` a los positivos y deja igual los negativos y el cero, que ya formatea `formatearImporte`. `formatearImporte` no cambia, porque `gasto anotar` muestra importes sin signo.
++- KTD3. **La orden `saldos` copia la estructura de `src/ordenes/gasto-anotar.ts`.** Llama a `leerArgumentos` sin opciones permitidas, valida los posicionales, llama a `leerGrupo` con los mismos tres casos de error y redacta la salida. Se repiten unas diez líneas de lectura y errores en lugar de sacarlas a un módulo compartido. Con dos órdenes, extraerlas obligaría a tocar `gasto anotar` y sus tests sin necesidad.
++
++### Sequencing
++
++U1 crea el cálculo y el formato. U2 conecta la orden con la CLI. U2 depende de U1.
++
++## Implementation Units
++
++### U1. Cálculo y formato de saldos en el dominio
++
++- **Goal:** funciones puras que dan los saldos ordenados de un grupo y formatean un saldo con signo.
++- **Requirements:** R1, R2, R3, R5, R6.
++- **Dependencies:** ninguna.
++- **Files:**
++  - crear `src/dominio/saldo.ts`
++  - modificar `src/dominio/dinero.ts`
++  - crear `tests/saldo.test.ts`
++  - modificar `tests/dinero.test.ts`
++- **Approach:**
++  1. Parte de un saldo 0 para cada miembro de `grupo.miembros`. Por cada gasto, suma su importe al pagador y resta a cada participante la parte que le da `repartirIgual` (KTD1).
++  2. Ordena de mayor a menor céntimos y, si empatan, con `compararNombres` (R6).
++  3. Añade a `dinero.ts` el formato con signo (KTD2).
++- **Patterns to follow:** las funciones puras de `src/dominio/gasto.ts` y su cabecera, que cita las reglas que implementa. Los tests de `tests/gasto.test.ts`, que arman los grupos en memoria.
++- **Test scenarios:**
++  - Escenario del dominio: cena de 10,00 € que paga Ana entre Ana, Bea y Carlos. Da Ana +666, Bea -333 y Carlos -333, en ese orden.
++  - Grupo sin gastos: todos los miembros a 0 y por orden alfabético (R3, R6).
++  - Taxi de 20,00 € que paga Bea entre Bea y Carlos: Ana sigue a 0 (escenario del dominio).
++  - Empate con tildes y mayúsculas: miembros `Bea`, `carlos` y `Ángel`, todos a 0, salen como `Ángel`, `Bea`, `carlos` (regla 13).
++  - El pagador no participa: paga 30,00 € entre los otros dos y su saldo es +3000.
++  - Gasto con un solo participante que además es el pagador: ningún saldo cambia.
++  - Varios gastos con céntimos sobrantes y pagadores distintos: los saldos suman exactamente 0 (R2). Se recorren varios importes, como el bucle de `repartirIgual` en `tests/gasto.test.ts`.
++  - Formato: 666 da `+6,66 €`, -333 da `-3,33 €` y 0 da `0,00 €` (R5).
++- **Verification:** los tests de dominio pasan sin tocar ficheros y `pnpm typecheck` no da errores.
++
++Estos tests encuentran fallos en el cálculo y en el orden. No encuentran fallos al leer los ficheros ni al conectar la orden: eso lo cubre U2.
++
++### U2. Orden `saldos` en la CLI
++
++- **Goal:** `pnpm cuentas saldos "<grupo>"` muestra los saldos según R4–R8.
++- **Requirements:** R4, R7, R8, y R1–R6 de punta a punta.
++- **Dependencies:** U1.
++- **Files:**
++  - crear `src/ordenes/saldos.ts`
++  - modificar `src/cli.ts`
++  - modificar `ARCHITECTURE.md`
++  - crear `tests/saldos.test.ts`
++  - modificar `tests/cli.test.ts`
++- **Approach:**
++  1. La orden sigue KTD3: lee el grupo, llama al cálculo de U1 y une las líneas `nombre saldo` con saltos de línea, sin nada más (R7).
++  2. Añade una fila a `ORDENES` en `src/cli.ts` con las palabras `["saldos"]`, el uso `saldos "<grupo>"` y una descripción corta, por ejemplo "muestra el saldo de cada miembro".
++  3. En `ARCHITECTURE.md`, añade `saldo.ts` a la lista de ficheros de `src/dominio/`.
++- **Patterns to follow:** `src/ordenes/gasto-anotar.ts`, que tiene la lectura del grupo, `falloDeUso` con la línea de uso y `detalle(error)`. Para los tests, `tests/gasto-anotar.test.ts`: carpeta temporal en `CUENTAS_DIR` y grupos creados con `ejecutar`.
++- **Test scenarios:**
++  - Crear el grupo "Piso Lavapiés" con Ana, Bea y Carlos y anotar la cena de 10,00 € que paga Ana. `saldos "Piso Lavapiés"` devuelve código 0 y la salida exacta `Ana +6,66 €\nBea -3,33 €\nCarlos -3,33 €`.
++  - Grupo recién creado: tres líneas a `0,00 €` en orden alfabético.
++  - El grupo escrito como `piso lavapies` encuentra el grupo, y los nombres salen como están guardados (R8).
++  - El orden cambia con los saldos: tras un gasto que paga Carlos, Carlos sale el primero.
++  - Errores con código 1: falta el nombre del grupo, sobra un segundo argumento, llega una opción como `--miembros` o el grupo no existe. El mensaje es del mismo tipo que en `gasto anotar` y, cuando es un error de uso, incluye la línea `Uso: pnpm cuentas saldos "<grupo>"`.
++  - Fichero del grupo con JSON roto: código 1 y un mensaje que dice que el grupo no se puede leer.
++  - `saldos` no cambia el fichero del grupo: su contenido es igual antes y después.
++  - En `tests/cli.test.ts`, la ayuda incluye `saldos` con su uso.
++- **Verification:** los tests de la orden pasan a través de `ejecutar`. `pnpm cuentas ayuda` muestra la orden. Una prueba a mano con `CUENTAS_DIR` apuntando a una carpeta temporal muestra los saldos del escenario de la cena.
++
++Estos tests encuentran fallos de lectura de argumentos, de lectura del fichero y de formato de la salida. No pasan por `src/main.ts`, que es la única capa que no se prueba, según `ARCHITECTURE.md`.
++
++## Verification Contract
++
++| Comprobación | Cuándo | Qué demuestra |
++|---|---|---|
++| `pnpm typecheck` | Después de U1 y de U2 | El tipado estricto se mantiene |
++| `pnpm test` | Después de U1 y de U2 | R1–R8 y que los tests de antes siguen pasando |
++| `pnpm cuentas ayuda` y `pnpm cuentas saldos "<grupo>"` con `CUENTAS_DIR` en una carpeta temporal | Al terminar U2 | La orden funciona de punta a punta y nunca toca la `.cuentas/` del repo |
++
++## Definition of Done
++
++- R1–R8 están cubiertos por los tests de U1 y U2, y `pnpm typecheck` y `pnpm test` pasan.
++- No se añaden dependencias de ejecución. Los identificadores, los mensajes y los documentos están en español y usan el glosario de `CONTEXT.md`: Miembro, Saldo, Gasto.
++- `ARCHITECTURE.md` incluye `saldo.ts` entre los ficheros de `src/dominio/`.
++- `gasto anotar` y `grupo crear` se comportan igual que antes.
++- En el diff no queda código de intentos descartados ni ficheros de prueba sueltos.
+diff --git a/src/cli.ts b/src/cli.ts
+index 2d2bfd8..f439e09 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -5,6 +5,7 @@ import { carpetaDeDatos, type Entorno } from "./almacen.ts";
+ import { gastoAnotar, USO_GASTO_ANOTAR } from "./ordenes/gasto-anotar.ts";
+ import { grupoCrear, USO_GRUPO_CREAR } from "./ordenes/grupo-crear.ts";
+ import type { Orden, Resultado } from "./ordenes/orden.ts";
++import { saldos, USO_SALDOS } from "./ordenes/saldos.ts";
+ 
+ export type { Resultado } from "./ordenes/orden.ts";
+ 
+@@ -29,6 +30,12 @@ const ORDENES: readonly DefinicionDeOrden[] = [
+     descripcion: "anota un gasto repartido a partes iguales",
+     ejecutar: gastoAnotar,
+   },
++  {
++    palabras: ["saldos"],
++    uso: USO_SALDOS,
++    descripcion: "muestra el saldo de cada miembro del grupo",
++    ejecutar: saldos,
++  },
+ ];
+ 
+ export function ayuda(): string {
+diff --git a/src/dominio/dinero.ts b/src/dominio/dinero.ts
+index 89d89c9..440aa18 100644
+--- a/src/dominio/dinero.ts
++++ b/src/dominio/dinero.ts
+@@ -35,6 +35,11 @@ export function formatearImporte(centimos: number): string {
+   return `${signo}${euros},${resto} €`;
+ }
+ 
++// Un saldo con signo: 666 → "+6,66 €", -333 → "-3,33 €", 0 → "0,00 €".
++export function formatearSaldo(centimos: number): string {
++  return `${centimos > 0 ? "+" : ""}${formatearImporte(centimos)}`;
++}
++
+ function fallo(error: string): LecturaDeImporte {
+   return { ok: false, error };
+ }
+diff --git a/src/dominio/saldo.ts b/src/dominio/saldo.ts
+new file mode 100644
+index 0000000..e7cf816
+--- /dev/null
++++ b/src/dominio/saldo.ts
+@@ -0,0 +1,26 @@
++// Saldos de un grupo (reglas 8, 9 y 13 de docs/domain-model.md). Funciones puras.
++// Por ahora el saldo sale solo de los gastos: cuando existan los pagos, también contarán.
++
++import { compararNombres, repartirIgual, type GrupoConGastos } from "./gasto.ts";
++
++export interface Saldo {
++  miembro: string;
++  centimos: number;
++}
++
++// Lo que cada miembro ha pagado en gastos menos sus partes, en céntimos.
++// Devuelve un saldo por miembro, de mayor a menor. Si dos empatan, por orden alfabético
++// sin mayúsculas ni tildes.
++export function calcularSaldos(grupo: GrupoConGastos): Saldo[] {
++  const saldos = new Map(grupo.miembros.map((miembro) => [miembro, 0]));
++  const sumar = (miembro: string, centimos: number) => saldos.set(miembro, (saldos.get(miembro) ?? 0) + centimos);
++  for (const gasto of grupo.gastos) {
++    sumar(gasto.pagador, gasto.importeCentimos);
++    for (const parte of repartirIgual(gasto.importeCentimos, gasto.participantes)) {
++      sumar(parte.miembro, -parte.centimos);
++    }
++  }
++  return [...saldos]
++    .map(([miembro, centimos]) => ({ miembro, centimos }))
++    .sort((a, b) => b.centimos - a.centimos || compararNombres(a.miembro, b.miembro));
++}
+diff --git a/src/ordenes/saldos.ts b/src/ordenes/saldos.ts
+new file mode 100644
+index 0000000..58519fb
+--- /dev/null
++++ b/src/ordenes/saldos.ts
+@@ -0,0 +1,52 @@
++// Orden "saldos": muestra el saldo de cada miembro de un grupo, una línea por miembro.
++
++import { leerGrupo, type LecturaDeGrupo } from "../almacen.ts";
++import { leerArgumentos } from "../argumentos.ts";
++import { formatearSaldo } from "../dominio/dinero.ts";
++import { normalizarNombre } from "../dominio/grupo.ts";
++import { calcularSaldos } from "../dominio/saldo.ts";
++import { exito, fallo, type Contexto, type Resultado } from "./orden.ts";
++
++export const USO_SALDOS = 'saldos "<grupo>"';
++
++export function saldos(args: string[], contexto: Contexto): Resultado {
++  const lectura = leerArgumentos(args, []);
++  if (!lectura.ok) {
++    return falloDeUso(lectura.error);
++  }
++  const { posicionales } = lectura.argumentos;
++  if (posicionales.length === 0) {
++    return falloDeUso("Falta el nombre del grupo.");
++  }
++  if (posicionales.length > 1) {
++    return falloDeUso(`Sobra el argumento "${posicionales[1]}". Si el nombre tiene espacios, escríbelo entre comillas.`);
++  }
++  const [nombreDelGrupo = ""] = posicionales;
++
++  let leido: LecturaDeGrupo;
++  try {
++    leido = leerGrupo(contexto.carpetaDeDatos, nombreDelGrupo);
++  } catch (error) {
++    return fallo(`El grupo "${nombreDelGrupo}" no se puede leer: ${detalle(error)}.`);
++  }
++  if (leido.estado === "no-existe") {
++    return fallo(`No existe un grupo con el nombre "${normalizarNombre(nombreDelGrupo)}".`);
++  }
++  if (leido.estado === "ilegible") {
++    return fallo(`El grupo "${normalizarNombre(nombreDelGrupo)}" no se puede leer: ${leido.detalle}.`);
++  }
++
++  return exito(
++    calcularSaldos(leido.grupo)
++      .map((saldo) => `${saldo.miembro} ${formatearSaldo(saldo.centimos)}`)
++      .join("\n"),
++  );
++}
++
++function falloDeUso(mensaje: string): Resultado {
++  return fallo(`${mensaje}\nUso: pnpm cuentas ${USO_SALDOS}`);
++}
++
++function detalle(error: unknown): string {
++  return error instanceof Error ? error.message : String(error);
++}
+diff --git a/tests/cli.test.ts b/tests/cli.test.ts
+index 042033b..54ac1db 100644
+--- a/tests/cli.test.ts
++++ b/tests/cli.test.ts
+@@ -27,6 +27,10 @@ describe("cli", () => {
+     );
+   });
+ 
++  it("la ayuda incluye saldos con su uso", () => {
++    expect(ejecutar(["ayuda"]).salida).toContain('saldos "<grupo>"');
++  });
++
+   it("trata como desconocidas gasto y gasto borrar", () => {
+     expect(ejecutar(["gasto"])).toMatchObject({ codigo: 1 });
+     expect(ejecutar(["gasto"]).salida).toContain("Orden desconocida: gasto\n");
+diff --git a/tests/dinero.test.ts b/tests/dinero.test.ts
+index d9cca63..cd2dad2 100644
+--- a/tests/dinero.test.ts
++++ b/tests/dinero.test.ts
+@@ -1,5 +1,5 @@
+ import { describe, expect, it } from "vitest";
+-import { formatearImporte, parsearImporte } from "../src/dominio/dinero.ts";
++import { formatearImporte, formatearSaldo, parsearImporte } from "../src/dominio/dinero.ts";
+ 
+ describe("parsearImporte", () => {
+   it.each([
+@@ -36,3 +36,12 @@ describe("formatearImporte", () => {
+     expect(formatearImporte(-334)).toBe("-3,34 €");
+   });
+ });
++
++describe("formatearSaldo", () => {
++  it("pone + a los positivos, deja el - de los negativos y el cero sin signo", () => {
++    expect(formatearSaldo(666)).toBe("+6,66 €");
++    expect(formatearSaldo(-333)).toBe("-3,33 €");
++    expect(formatearSaldo(0)).toBe("0,00 €");
++    expect(formatearSaldo(1)).toBe("+0,01 €");
++  });
++});
+diff --git a/tests/saldo.test.ts b/tests/saldo.test.ts
+new file mode 100644
+index 0000000..5f696c6
+--- /dev/null
++++ b/tests/saldo.test.ts
+@@ -0,0 +1,78 @@
++import { describe, expect, it } from "vitest";
++import type { Gasto, GrupoConGastos } from "../src/dominio/gasto.ts";
++import { calcularSaldos } from "../src/dominio/saldo.ts";
++
++const miembros = ["Ana", "Bea", "Carlos"];
++
++function grupo(gastos: Gasto[], conMiembros: string[] = miembros): GrupoConGastos {
++  return { nombre: "Piso Lavapiés", miembros: conMiembros, gastos };
++}
++
++function gasto(id: number, importeCentimos: number, pagador: string, participantes: string[] = miembros): Gasto {
++  return { id, concepto: `Gasto ${id}`, importeCentimos, pagador, participantes };
++}
++
++describe("calcularSaldos", () => {
++  it("cena de 10,00 € que paga Ana entre los tres: Ana +6,66 €, Bea y Carlos -3,33 €", () => {
++    expect(calcularSaldos(grupo([gasto(1, 1000, "Ana")]))).toEqual([
++      { miembro: "Ana", centimos: 666 },
++      { miembro: "Bea", centimos: -333 },
++      { miembro: "Carlos", centimos: -333 },
++    ]);
++  });
++
++  it("sin gastos, todos a cero y por orden alfabético", () => {
++    expect(calcularSaldos(grupo([], ["Carlos", "Ana", "Bea"]))).toEqual([
++      { miembro: "Ana", centimos: 0 },
++      { miembro: "Bea", centimos: 0 },
++      { miembro: "Carlos", centimos: 0 },
++    ]);
++  });
++
++  it("un taxi que paga Bea entre Bea y Carlos no cambia el saldo de Ana", () => {
++    expect(calcularSaldos(grupo([gasto(1, 2000, "Bea", ["Bea", "Carlos"])]))).toEqual([
++      { miembro: "Bea", centimos: 1000 },
++      { miembro: "Ana", centimos: 0 },
++      { miembro: "Carlos", centimos: -1000 },
++    ]);
++  });
++
++  it("los empates van por orden alfabético sin mayúsculas ni tildes", () => {
++    expect(calcularSaldos(grupo([], ["Bea", "carlos", "Ángel"])).map((s) => s.miembro)).toEqual(["Ángel", "Bea", "carlos"]);
++  });
++
++  it("ordena de mayor a menor saldo aunque el orden alfabético sea otro", () => {
++    const saldos = calcularSaldos(grupo([gasto(1, 900, "Carlos"), gasto(2, 300, "Bea")]));
++    expect(saldos).toEqual([
++      { miembro: "Carlos", centimos: 500 },
++      { miembro: "Bea", centimos: -100 },
++      { miembro: "Ana", centimos: -400 },
++    ]);
++  });
++
++  it("el pagador que no participa se queda con todo el importe a favor", () => {
++    expect(calcularSaldos(grupo([gasto(1, 3000, "Ana", ["Bea", "Carlos"])]))).toEqual([
++      { miembro: "Ana", centimos: 3000 },
++      { miembro: "Bea", centimos: -1500 },
++      { miembro: "Carlos", centimos: -1500 },
++    ]);
++  });
++
++  it("un gasto cuyo único participante es el pagador no cambia ningún saldo", () => {
++    expect(calcularSaldos(grupo([gasto(1, 999, "Bea", ["Bea"])])).map((s) => s.centimos)).toEqual([0, 0, 0]);
++  });
++
++  it("los saldos suman siempre cero, con céntimos sobrantes y pagadores distintos", () => {
++    const cuatro = ["Ana", "Bea", "Carlos", "Dani"];
++    for (let importe = 1; importe <= 2000; importe += 13) {
++      const gastos = [
++        gasto(1, importe, "Ana", cuatro),
++        gasto(2, importe + 7, "Bea", ["Bea", "Carlos", "Dani"]),
++        gasto(3, importe * 3 + 1, "Dani", ["Ana", "Carlos"]),
++      ];
++      const saldos = calcularSaldos(grupo(gastos, cuatro));
++      expect(saldos.reduce((suma, s) => suma + s.centimos, 0)).toBe(0);
++      expect(saldos).toHaveLength(4);
++    }
++  });
++});
+diff --git a/tests/saldos.test.ts b/tests/saldos.test.ts
+new file mode 100644
+index 0000000..03f37ee
+--- /dev/null
++++ b/tests/saldos.test.ts
+@@ -0,0 +1,99 @@
++import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { afterEach, beforeEach, describe, expect, it } from "vitest";
++import { ejecutar } from "../src/cli.ts";
++
++// Escenarios de la orden saldos, a través de ejecutar y con una carpeta temporal.
++let raiz: string;
++let datos: string;
++
++beforeEach(() => {
++  raiz = mkdtempSync(join(tmpdir(), "cuentas-claras-"));
++  datos = join(raiz, "datos");
++});
++
++afterEach(() => {
++  rmSync(raiz, { recursive: true, force: true });
++});
++
++function cuentas(...args: string[]) {
++  return ejecutar(args, { CUENTAS_DIR: datos });
++}
++
++const fichero = () => join(datos, "piso-lavapies.json");
++const texto = () => readFileSync(fichero(), "utf8");
++
++function crearPiso(miembros = "Ana,Bea,Carlos") {
++  expect(cuentas("grupo", "crear", "Piso Lavapiés", "--miembros", miembros).codigo).toBe(0);
++}
++
++function anotar(importe: string, pagador: string) {
++  expect(cuentas("gasto", "anotar", "Piso Lavapiés", "Gasto", "--importe", importe, "--pagador", pagador).codigo).toBe(0);
++}
++
++describe("saldos", () => {
++  it("cena de 10,00 € que paga Ana: una línea por miembro con su saldo con signo", () => {
++    crearPiso();
++    anotar("10,00", "Ana");
++    expect(cuentas("saldos", "Piso Lavapiés")).toEqual({
++      codigo: 0,
++      salida: "Ana +6,66 €\nBea -3,33 €\nCarlos -3,33 €",
++    });
++  });
++
++  it("grupo recién creado: todos a cero y por orden alfabético", () => {
++    crearPiso("Carlos,Bea,Ana");
++    expect(cuentas("saldos", "Piso Lavapiés")).toEqual({
++      codigo: 0,
++      salida: "Ana 0,00 €\nBea 0,00 €\nCarlos 0,00 €",
++    });
++  });
++
++  it("el grupo se encuentra sin mayúsculas ni tildes y los nombres salen como están guardados", () => {
++    crearPiso("Ángel,bea");
++    expect(cuentas("saldos", "piso lavapies")).toEqual({ codigo: 0, salida: "Ángel 0,00 €\nbea 0,00 €" });
++  });
++
++  it("el orden sigue a los saldos: quien más tiene a favor va primero", () => {
++    crearPiso();
++    anotar("10,00", "Ana");
++    anotar("30,00", "Carlos");
++    expect(cuentas("saldos", "Piso Lavapiés").salida).toBe("Carlos +16,67 €\nAna -3,34 €\nBea -13,33 €");
++  });
++
++  it("no cambia el fichero del grupo", () => {
++    crearPiso();
++    anotar("10,00", "Ana");
++    const antes = texto();
++    cuentas("saldos", "Piso Lavapiés");
++    expect(texto()).toBe(antes);
++  });
++
++  describe("errores de uso", () => {
++    it.each([
++      { caso: "sin grupo", args: [], mensaje: "Falta el nombre del grupo." },
++      { caso: "argumento de más", args: ["Piso Lavapiés", "Ana"], mensaje: 'Sobra el argumento "Ana"' },
++      { caso: "opción desconocida", args: ["Piso Lavapiés", "--miembros", "Ana"], mensaje: "Opción desconocida: --miembros" },
++    ])("$caso", ({ args, mensaje }) => {
++      crearPiso();
++      const r = cuentas("saldos", ...args);
++      expect(r.codigo).toBe(1);
++      expect(r.salida).toContain(mensaje);
++      expect(r.salida).toContain('Uso: pnpm cuentas saldos "<grupo>"');
++    });
++  });
++
++  it("el grupo no existe", () => {
++    crearPiso();
++    expect(cuentas("saldos", "Viaje a Oporto")).toEqual({ codigo: 1, salida: 'No existe un grupo con el nombre "Viaje a Oporto".' });
++  });
++
++  it("fichero del grupo con JSON roto", () => {
++    mkdirSync(datos, { recursive: true });
++    writeFileSync(fichero(), "{ nombre");
++    const r = cuentas("saldos", "Piso Lavapiés");
++    expect(r.codigo).toBe(1);
++    expect(r.salida).toMatch(/^El grupo "Piso Lavapiés" no se puede leer: .+\.$/);
++  });
++});
