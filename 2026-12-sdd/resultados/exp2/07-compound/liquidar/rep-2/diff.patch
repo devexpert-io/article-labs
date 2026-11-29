@@ -1,0 +1,958 @@
+diff --git a/ARCHITECTURE.md b/ARCHITECTURE.md
+index 52bbf17..1af6785 100644
+--- a/ARCHITECTURE.md
++++ b/ARCHITECTURE.md
+@@ -14,7 +14,8 @@ src/main.ts                  la terminal: process.argv, salida y código de sali
+             ├─ src/almacen.ts       ficheros JSON en la carpeta de datos
+             ├─ src/ordenes/texto.ts textos comunes, como enumerar nombres
+             └─ src/dominio/         reglas de docs/domain-model.md en funciones puras:
+-                                    grupo.ts, dinero.ts (importes en céntimos) y gasto.ts (reparto y anotación)
++                                    grupo.ts, dinero.ts (importes en céntimos), gasto.ts (reparto y anotación),
++                                    saldo.ts (saldo de cada miembro) y liquidacion.ts (pagos propuestos)
+ ```
+ 
+ - `src/dominio/` no importa módulos de Node ni de las otras capas. Recibe datos y devuelve un resultado o un error con su mensaje en español.
+diff --git a/docs/plans/2026-11-29-1205-feat-liquidar-plan.md b/docs/plans/2026-11-29-1205-feat-liquidar-plan.md
+new file mode 100644
+index 0000000..6204e8d
+--- /dev/null
++++ b/docs/plans/2026-11-29-1205-feat-liquidar-plan.md
+@@ -0,0 +1,273 @@
++---
++title: Orden liquidar - Plan
++type: feat
++date: 2026-11-29
++topic: liquidar
++artifact_contract: ce-unified-plan/v1
++product_contract_source: ce-brainstorm
++execution: code
++---
++
++# Orden liquidar - Plan
++
++## Goal Capsule
++
++- **Objetivo:** un grupo puede pedir a la CLI la lista más corta de pagos propuestos que deja todos los saldos a cero, y la lee como frases del tipo `Bea paga 3,33 € a Ana`.
++- **Medio:** dos funciones puras de dominio, una para los saldos y otra para la liquidación exacta (KTD1, KTD2), y una orden nueva que las une (KTD4).
++- **Autoridad:** primero este Product Contract y la regla 10 de `docs/domain-model.md`; después los KTD del Planning Contract; después `AGENTS.md` y `ARCHITECTURE.md`. Las órdenes `saldo` y `pago registrar` no forman parte de este trabajo.
++- **Perfil de ejecución:** un solo PR con U1, U2 y U3 en ese orden.
++- **Condiciones de parada:** parar y preguntar si cumplir un requisito obliga a cambiar el formato del fichero del grupo o `leerGrupo`, o si el mínimo exacto no se puede calcular en un tiempo razonable para un grupo de 20 Miembros con saldo.
++- **Quién termina:** `ce-work` implementa y verifica; el usuario decide cuándo se hace commit y PR.
++- **Bloqueos abiertos:** ninguno.
++
++---
++
++## Product Contract
++
++Preservación del Product Contract: sin cambios de alcance. La pregunta "qué lista elige la orden cuando varias son igual de cortas" se ha resuelto en planificación (KTD3) y sale de Outstanding Questions.
++
++### Summary
++
++Nueva orden `liquidar "<grupo>"`, que solo lee y no guarda nada. Calcula el saldo de cada Miembro a partir de los gastos del grupo y escribe la liquidación: el menor número exacto de pagos propuestos, uno por línea. Si las cuentas ya están a cero, lo dice con un mensaje fijo.
++
++### Problem Frame
++
++Con `gasto anotar` el grupo deja apuntado quién adelantó qué, pero la CLI no dice cómo saldar las cuentas. Hoy alguien tiene que calcular los saldos a mano y decidir quién paga a quién. Al hacerlo así suelen salir más transferencias de las necesarias, porque el método intuitivo (el que más debe paga al que más se le debe) no siempre da el mínimo.
++
++### Key Decisions
++
++- **Mínimo exacto, no el método intuitivo.** La regla 10 exige el menor número de pagos, y el método intuitivo a veces propone uno de más (AE1). Governs R4.
++- **Solo `liquidar`; los pagos registrados llegan después.** Cada pieza sirve por sí sola y añadir pagos supone un dato guardado nuevo. (session-settled: user-directed — chosen over incluir `pago registrar` o `saldo` en este trabajo: liquidar ya sirve solo con los gastos y mantiene el alcance pequeño) Governs R3, R9.
++- **Salida reproducible.** Con los mismos datos, la liquidación sale siempre igual, aunque haya varias listas igual de cortas. Así se puede probar y comparar. Governs R6.
++- **Pagos de mayor a menor importe.** Lo primero que se lee es el pago más grande. (session-settled: user-directed — chosen over ordenar por quien paga y luego por quien recibe: el usuario corrigió esa propuesta) Governs R6.
++- **Mensaje de cuentas a cero sin el nombre del grupo.** (session-settled: user-directed — chosen over un mensaje que incluía el nombre del grupo: el usuario fijó el texto exacto) Governs R3.
++- **Sin límite de tamaño del grupo.** Los grupos de casa, viaje o cena son pequeños, así que el coste del mínimo exacto no es un problema en la práctica. Governs R4.
++
++### Requirements
++
++**Orden y salida**
++
++- R1. La CLI ofrece la orden `liquidar "<grupo>"`, que aparece en `pnpm cuentas ayuda` con su uso y una descripción.
++- R2. Cada pago propuesto ocupa una línea con el formato `<quien paga> paga <importe> a <quien recibe>`. El importe va en euros con dos decimales y coma, como `3,33 €`, y los nombres se escriben como están guardados en el grupo. No hay cabecera ni otras líneas.
++- R3. Si todos los saldos son cero, incluido un grupo sin gastos, la orden escribe exactamente `Las cuentas están a cero.` y termina con código 0.
++
++**Cálculo**
++
++- R4. La liquidación tiene el menor número posible de pagos propuestos que deja todos los saldos a cero (regla 10). Todos los importes son céntimos enteros mayores que cero (reglas 1 y 2).
++- R5. El saldo de cada Miembro sigue la regla 8. Hoy solo cuentan los gastos, porque el grupo aún no guarda pagos. El cálculo admite pagos registrados para que `pago registrar` lo use sin rehacerlo.
++- R6. Con los mismos datos, la salida es siempre idéntica. Las líneas van de mayor a menor importe. Si hay empate de importe, van por orden alfabético de quien paga (regla 13). Si además coincide quien paga, van por orden alfabético de quien recibe.
++- R7. Calcular la liquidación no cambia los datos del grupo: el fichero queda igual que antes de ejecutar la orden.
++
++**Errores**
++
++- R8. Los errores del usuario terminan con código 1 y un mensaje claro en español, sin excepción, igual que en `gasto anotar`: falta el nombre del grupo, sobran argumentos, se pasa una opción que la orden no conoce, el grupo no existe o su fichero no se puede leer.
++
++**Compatibilidad**
++
++- R9. La orden funciona con ficheros creados antes de que existieran los gastos (sin campo `gastos`), y en ellos la liquidación sale vacía (R3).
++
++### Acceptance Examples
++
++- AE1. El mínimo exacto gana al método intuitivo
++  - **Covers R4, R6.**
++  - **Given:** saldos Ana +5,00 €, Bea +4,00 €, Carlos −4,00 €, Dani −3,00 € y Eva −2,00 €. El método intuitivo propondría 4 pagos.
++  - **Then:** salen 3 líneas, en este orden: `Carlos paga 4,00 € a Bea`, `Dani paga 3,00 € a Ana`, `Eva paga 2,00 € a Ana`.
++- AE2. Cena con céntimos sobrantes
++  - **Covers R2, R4, R5, R6.**
++  - **Given:** el escenario de `docs/domain-model.md`: Ana paga una cena de 10,00 € entre Ana, Bea y Carlos.
++  - **Then:** `Bea paga 3,33 € a Ana` y después `Carlos paga 3,33 € a Ana`: mismo importe, así que manda el orden alfabético de quien paga.
++- AE3. Cuentas a cero
++  - **Covers R3, R9.**
++  - **Given:** un grupo recién creado, sin gastos.
++  - **Then:** la salida es exactamente `Las cuentas están a cero.` y el código es 0.
++- AE4. El importe manda sobre el orden alfabético
++  - **Covers R6.**
++  - **Given:** saldos Ana +5,00 €, Bea −2,00 € y Carlos −3,00 €.
++  - **Then:** primero `Carlos paga 3,00 € a Ana` y después `Bea paga 2,00 € a Ana`.
++- AE5. Grupo inexistente
++  - **Covers R8.**
++  - **When:** se ejecuta `liquidar "Nadie"` y ese grupo no existe.
++  - **Then:** código 1, con un mensaje que dice que no existe el grupo.
++- AE6. Liquidar no guarda nada
++  - **Covers R7.**
++  - **When:** se ejecuta `liquidar` dos veces sobre el mismo grupo.
++  - **Then:** el fichero del grupo no cambia y las dos salidas son idénticas.
++
++### Scope Boundaries
++
++- Fuera: la orden `saldo`, que mostraría el saldo de cada Miembro.
++- Fuera: registrar automáticamente los pagos propuestos. Según la regla 10, solo cuentan cuando se registran.
++- Considerado y no construido: un límite de tamaño o un aviso para grupos grandes. Con unos 20 Miembros con saldo distinto de cero el cálculo es inmediato. A partir de 25 o 30 puede tardar mucho, pero eso se nota en el acto. Cambiaría si aparecen grupos reales de ese tamaño.
++- Considerado y no construido: protección contra sumas que desborden en ficheros editados a mano con importes enormes. `leerGrupo` ya exige enteros seguros por gasto, y llegar al límite exige miles de billones de euros.
++
++#### Deferred to Follow-Up Work
++
++- La orden `pago registrar`. Decidirá cómo se guardan los pagos en el fichero del grupo. Tendrá que cambiar `leerGrupo` (`src/almacen.ts`), que hoy descarta los campos que no conoce, y `guardarGrupo`, para que `gasto anotar` no borre los pagos. Le pasará esos pagos al cálculo de saldos de U1.
++- Probar el escenario "Liquidar y pagar" de `docs/domain-model.md`, en el que se registran los pagos propuestos y la liquidación nueva sale vacía. Depende de `pago registrar`.
++- Extraer a un módulo común la lectura del grupo con sus mensajes de error, que U3 copia de `src/ordenes/gasto-anotar.ts`.
++
++### Outstanding Questions
++
++**Deferred to Planning**
++
++- El texto exacto de los errores de R8. Se resuelve en U3 siguiendo el estilo de `src/ordenes/gasto-anotar.ts`.
++
++### Sources / Research
++
++- `docs/domain-model.md`: reglas 1, 2, 8, 9, 10 y 13, y el escenario "Liquidar y pagar".
++- `src/dominio/dinero.ts`: `formatearImporte` ya escribe importes como `3,33 €`.
++- `src/dominio/gasto.ts`: `repartirIgual` calcula las partes de cada gasto y `compararNombres` aplica el orden de la regla 13.
++- `src/ordenes/gasto-anotar.ts`: modelo de lectura del grupo y de los mensajes de error con código 1.
++- `src/almacen.ts`: `leerGrupo` lee los ficheros sin `gastos` con la lista vacía. Hoy no hay ningún campo de pagos.
++
++---
++
++## Planning Contract
++
++### Key Technical Decisions
++
++- KTD1. **Saldos en un módulo de dominio propio, con los pagos como entrada opcional.** `src/dominio/saldo.ts` recibe los miembros, los gastos y una lista de pagos registrados que hoy siempre llega vacía. Un pago registrado en dominio solo tiene quien paga, quien recibe y el importe en céntimos. Es un tipo de dominio, no un formato guardado, así que `pago registrar` puede definir el fichero sin tocar este cálculo. Implementa R5.
++- KTD2. **Mínimo exacto por partición en subgrupos de suma cero.** Si los saldos distintos de cero se reparten en *k* subgrupos que suman cero cada uno, la liquidación necesita *n − k* pagos, y ese es el mínimo. El cálculo busca el mayor *k* con programación dinámica sobre subconjuntos de los Miembros con saldo distinto de cero: unos 2ⁿ·n pasos, inmediato con n = 20. Los Miembros con saldo cero se quitan antes y nunca aparecen en una línea. Se descartó el método intuitivo (el que más debe paga al que más se le debe) porque incumple R4, como muestra AE1. Implementa R4 y la Key Decision "Sin límite de tamaño del grupo".
++- KTD3. **Construcción fija cuando hay varias listas igual de cortas.** Antes del cálculo, los Miembros se ordenan con `compararNombres`, de modo que el orden de `miembros` y de `gastos` en el fichero no influye. La partición se reconstruye recorriendo la programación dinámica hacia atrás: en cada paso se quita el Miembro más tardío en orden alfabético que conserve el óptimo, y los subgrupos se cortan donde la suma acumulada vuelve a cero. Dentro de cada subgrupo, el que más debe paga al que más se le debe por el menor de los dos importes, y los empates se rompen con `compararNombres`. Así un subgrupo de *m* Miembros se salda con *m − 1* pagos, cada pago va de un saldo negativo a uno positivo y ninguna pareja se repite. Al final las líneas se ordenan según R6. Por ejemplo, con Ana +2, Bea +2, Carlos −2 y Dani −2 salen `Carlos paga 2,00 € a Ana` y `Dani paga 2,00 € a Bea`. Implementa R6.
++- KTD4. **La orden copia el patrón de `gasto anotar`.** `src/ordenes/liquidar.ts` lee las opciones con `leerArgumentos(args, [])` y lee el grupo con el mismo bloque de errores. Los errores de uso terminan con la línea `Uso: pnpm cuentas …`; los de grupo inexistente o ilegible no la llevan. La orden y la función de dominio llevan nombres distintos para que no choquen al importar. Implementa R1, R7, R8 y R9.
++
++### High-Level Technical Design
++
++Flujo de una ejecución:
++
++```mermaid
++flowchart TB
++  A[ejecutar en src/cli.ts] --> B[orden liquidar: leerArgumentos y leerGrupo]
++  B -->|error de uso o de grupo| E[codigo 1 con mensaje]
++  B --> C[saldo.ts: saldos por Miembro, regla 8]
++  C --> D[liquidacion.ts: pagos propuestos mínimos y ordenados]
++  D -->|lista vacía| Z["Las cuentas están a cero."]
++  D --> L[una línea por pago con formatearImporte]
++```
++
++Esquema del cálculo de la liquidación. Es orientativo, no una especificación:
++
++```text
++entrada: saldos por Miembro (céntimos, suman cero)
++1. quitar los saldos cero; ordenar los Miembros con compararNombres → n Miembros
++2. para cada subconjunto S (máscara de bits): suma(S) y mejor(S) =
++     max sobre i en S de mejor(S sin i), + 1 si suma(S) = 0
++   → k = mejor(todos), pagos mínimos = n − k
++3. reconstruir los k subgrupos recorriendo mejor() hacia atrás: en cada paso quitar el Miembro
++   más tardío en orden alfabético que conserve el óptimo; cortar donde la suma acumulada es cero
++   (KTD3). O(n²) pasos, sin enumerar subconjuntos de subconjuntos
++4. en cada subgrupo: mientras queden saldos, el que más debe paga al que más se le debe
++   min(deuda, crédito); empates por compararNombres
++5. ordenar las líneas: importe desc, quien paga, quien recibe (R6)
++```
++
++### Assumptions
++
++- Los grupos reales tienen como mucho unos 20 Miembros con saldo distinto de cero (Key Decision "Sin límite de tamaño del grupo"; riesgo abajo).
++- `leerGrupo` garantiza que pagador y participantes coinciden exactamente con nombres de `miembros`, así que los saldos se pueden indexar por el nombre guardado.
++
++### Risks
++
++- **Grupos grandes.** El coste crece como 2ⁿ. Con más de unos 25 Miembros con saldo, la orden puede tardar mucho; hacia 30 puede agotar la memoria y terminar con una excepción en vez de un mensaje con código 1. Es una orden de solo lectura, así que no daña datos. Hoy se acepta (Scope Boundaries). Si se convierte en un problema real, el arreglo es un límite con un error claro, no cambiar en silencio al método intuitivo, porque eso incumpliría R4.
++
++---
++
++## Implementation Units
++
++### U1. Saldos de un grupo
++
++- **Goal:** función pura que devuelve el saldo en céntimos de cada Miembro a partir de los gastos y de los pagos registrados.
++- **Requirements:** R5 (KTD1).
++- **Dependencies:** ninguna.
++- **Files:** crear `src/dominio/saldo.ts`; crear `tests/saldo.test.ts`.
++- **Approach:**
++  1. Para cada gasto: sumar el importe al pagador y restar a cada participante la parte que le da `repartirIgual`.
++  2. Para cada pago registrado: sumar el importe a quien paga y restarlo a quien recibe (regla 8).
++  3. Devolver un saldo por cada Miembro del grupo, también los que tienen cero.
++- **Patterns to follow:** el comentario de cabecera que cita las reglas y las funciones puras sin importar de Node de `src/dominio/gasto.ts`.
++- **Test scenarios:**
++  - Covers AE2. Cena de 10,00 € que paga Ana entre Ana, Bea y Carlos: Ana +666, Bea −333, Carlos −333.
++  - Taxi de 20,00 € que paga Bea entre Bea y Carlos: el saldo de Ana es 0.
++  - Grupo sin gastos ni pagos: todos los saldos son 0.
++  - Pagador que no participa: recibe todo el importe a su favor y no tiene parte.
++  - Gasto con un solo participante que es el pagador: ningún saldo cambia.
++  - Un pago registrado de Bea a Ana por 333 tras la cena: Ana +333, Bea 0, Carlos −333.
++  - Pago mayor que la deuda: los dos saldos cambian de signo.
++  - En todos los casos los saldos suman cero (regla 9).
++- **Verification:** los tests de `tests/saldo.test.ts` pasan y el módulo no importa nada de Node ni de otras capas.
++
++### U2. Liquidación exacta y ordenada
++
++- **Goal:** función pura que, a partir de los saldos, devuelve la lista mínima de pagos propuestos ya ordenada.
++- **Requirements:** R4, R6 (KTD2, KTD3).
++- **Dependencies:** ninguna para el código; los tests construyen los saldos a mano.
++- **Files:** crear `src/dominio/liquidacion.ts`; crear `tests/liquidacion.test.ts`.
++- **Approach:**
++  1. Aplicar el esquema del High-Level Technical Design.
++  2. Cada pago propuesto lleva quien paga, quien recibe y el importe en céntimos.
++  3. Usar `compararNombres` de `src/dominio/gasto.ts` para todos los desempates.
++- **Execution note:** escribir primero los tests de AE1 y de los empates, que fijan el comportamiento que el código debe reproducir.
++- **Patterns to follow:** `src/dominio/gasto.ts` (funciones puras, orden alfabético con `compararNombres`).
++- **Test scenarios:**
++  - Covers AE1. Ana +500, Bea +400, Carlos −400, Dani −300, Eva −200 → 3 pagos: Carlos→Bea 400, Dani→Ana 300, Eva→Ana 200, en ese orden.
++  - Covers AE4. Ana +500, Bea −200, Carlos −300 → Carlos→Ana 300 y después Bea→Ana 200.
++  - Empate entre particiones: Ana +200, Bea +200, Carlos −200, Dani −200 → Carlos→Ana 200 y Dani→Bea 200.
++  - Subgrupo sin partición posible: Ana +500, Bea +300, Carlos −400, Dani −400 → 3 pagos: Carlos→Ana 400, Dani→Bea 300 y Dani→Ana 100.
++  - Mismo deudor con dos pagos del mismo importe: Ana +100, Bea +100, Carlos −200 → Carlos→Ana 100 y después Carlos→Bea 100 (desempate por quien recibe).
++  - Todos los saldos cero, o lista vacía → lista vacía.
++  - Miembros con saldo cero entre otros con saldo: nunca aparecen en un pago.
++  - Mismos saldos con los Miembros en otro orden de entrada → resultado idéntico.
++  - Nombres con tildes y mayúsculas (`Ángel`, `bea`, `Carlos`): el orden sigue la regla 13.
++  - Propiedad: para varios conjuntos de saldos, aplicar los pagos propuestos deja todos los saldos a cero, cada importe es mayor que cero y el número de pagos es *n − k*, con *k* comprobado por fuerza bruta en grupos de hasta 7 Miembros.
++  - Grupo de 20 Miembros con saldos distintos de cero y sin subgrupos de suma cero → 19 pagos, y el test termina dentro del tiempo por defecto de vitest. Por ejemplo, 19 Miembros con saldos +1, +2, +4, … +2¹⁸ céntimos y un vigésimo con la suma en negativo.
++- **Verification:** los tests de `tests/liquidacion.test.ts` pasan, sin importar nada de Node.
++
++### U3. Orden `liquidar` y documentación
++
++- **Goal:** la orden `liquidar "<grupo>"` disponible en la CLI y en la ayuda, con la salida de R2 y R3 y los errores de R8.
++- **Requirements:** R1, R2, R3, R7, R8, R9 (KTD4). AE1 a AE6 de principio a fin.
++- **Dependencies:** U1, U2.
++- **Files:** crear `src/ordenes/liquidar.ts`; modificar `src/cli.ts`, añadiendo una fila a la tabla de órdenes; modificar `ARCHITECTURE.md`, añadiendo `saldo.ts` y `liquidacion.ts` a la lista de `src/dominio/`; crear `tests/liquidar.test.ts`; modificar `tests/cli.test.ts` para comprobar la ayuda.
++- **Approach:**
++  1. Leer los argumentos sin opciones permitidas y exigir exactamente un posicional.
++  2. Leer el grupo con el mismo bloque y los mismos mensajes que `src/ordenes/gasto-anotar.ts`, incluido el `try/catch` alrededor de `leerGrupo`.
++  3. Calcular los saldos (U1, sin pagos) y la liquidación (U2).
++  4. Si la lista está vacía, devolver `Las cuentas están a cero.`; si no, una línea por pago unida con saltos de línea, con `formatearImporte`.
++  5. No llamar nunca a `guardarGrupo`.
++- **Patterns to follow:** `src/ordenes/gasto-anotar.ts` (`falloDeUso`, `detalle`, mensajes de grupo); los ayudantes `cuentas`, `texto` y carpeta temporal de `tests/gasto-anotar.test.ts`.
++- **Test scenarios:**
++  - Covers AE1. Se anotan gastos de un solo participante: Ana paga 3,00 € por Dani, Ana paga 2,00 € por Eva y Bea paga 4,00 € por Carlos. Salida exacta: `Carlos paga 4,00 € a Bea\nDani paga 3,00 € a Ana\nEva paga 2,00 € a Ana`, con código 0.
++  - Covers AE2. Cena de 10,00 € que paga Ana entre todos → `Bea paga 3,33 € a Ana\nCarlos paga 3,33 € a Ana`.
++  - Covers AE3. Grupo recién creado → salida exacta `Las cuentas están a cero.`, código 0.
++  - Grupo cuyos gastos se compensan (Ana paga 5,00 € por Bea y Bea paga 5,00 € por Ana) → `Las cuentas están a cero.`
++  - Fichero sin campo `gastos` escrito a mano → `Las cuentas están a cero.` (R9).
++  - Covers AE5. `liquidar "Nadie"` → código 1, mensaje de que no existe el grupo, sin línea `Uso:`.
++  - Sin nombre de grupo → código 1, mensaje de que falta el nombre y la línea `Uso: pnpm cuentas liquidar "<grupo>"`.
++  - Dos posicionales → código 1, mensaje de que sobra el argumento y la línea `Uso:`.
++  - Una opción como `--importe 3` → código 1, `Opción desconocida: --importe` y la línea `Uso:`.
++  - Fichero con JSON roto → código 1, mensaje de que el grupo no se puede leer.
++  - El nombre del grupo escrito con otras mayúsculas o sin tildes (`piso lavapies`) encuentra el grupo.
++  - Covers AE6. Dos ejecuciones seguidas: el texto del fichero es idéntico antes y después, y las dos salidas coinciden.
++  - La ayuda incluye el uso `liquidar "<grupo>"` y su descripción.
++- **Verification:** `pnpm cuentas liquidar "<grupo>"`, probado a mano con `CUENTAS_DIR` en una carpeta temporal, da las salidas de AE1 a AE3. `ARCHITECTURE.md` nombra los dos módulos nuevos.
++
++---
++
++## Verification Contract
++
++| Comprobación | Comando | Cuándo |
++|---|---|---|
++| Tipos | `pnpm typecheck` | después de cada unidad |
++| Tests | `pnpm test` | después de cada unidad; al final pasan todos, también los que ya existían |
++| Prueba a mano | `CUENTAS_DIR=<carpeta temporal> pnpm cuentas liquidar "<grupo>"` y `pnpm cuentas ayuda` | al terminar U3, nunca con la `.cuentas/` del repo |
++
++---
++
++## Definition of Done
++
++- U1, U2 y U3 cumplen su Verification, y `pnpm typecheck` y `pnpm test` pasan sin errores.
++- Cada AE del Product Contract tiene al menos un test que lo cubre.
++- `src/dominio/saldo.ts` y `src/dominio/liquidacion.ts` no importan módulos de Node ni de otras capas, y todos los importes se calculan en céntimos enteros.
++- Ningún test ni prueba a mano ha usado la `.cuentas/` del repo.
++- Identificadores, mensajes y documentación en español, con los términos de `CONTEXT.md` (`Miembro`, `Pago propuesto`, `Liquidación`).
++- No queda código de intentos descartados ni ayudantes sin usar en el diff.
+diff --git a/src/cli.ts b/src/cli.ts
+index 2d2bfd8..a412377 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -4,6 +4,7 @@
+ import { carpetaDeDatos, type Entorno } from "./almacen.ts";
+ import { gastoAnotar, USO_GASTO_ANOTAR } from "./ordenes/gasto-anotar.ts";
+ import { grupoCrear, USO_GRUPO_CREAR } from "./ordenes/grupo-crear.ts";
++import { liquidar, USO_LIQUIDAR } from "./ordenes/liquidar.ts";
+ import type { Orden, Resultado } from "./ordenes/orden.ts";
+ 
+ export type { Resultado } from "./ordenes/orden.ts";
+@@ -29,6 +30,12 @@ const ORDENES: readonly DefinicionDeOrden[] = [
+     descripcion: "anota un gasto repartido a partes iguales",
+     ejecutar: gastoAnotar,
+   },
++  {
++    palabras: ["liquidar"],
++    uso: USO_LIQUIDAR,
++    descripcion: "propone los pagos que dejan las cuentas a cero",
++    ejecutar: liquidar,
++  },
+ ];
+ 
+ export function ayuda(): string {
+diff --git a/src/dominio/liquidacion.ts b/src/dominio/liquidacion.ts
+new file mode 100644
+index 0000000..f36fbaf
+--- /dev/null
++++ b/src/dominio/liquidacion.ts
+@@ -0,0 +1,118 @@
++// Liquidación (regla 10 de docs/domain-model.md): la lista con el menor número de pagos
++// propuestos que deja todos los saldos a cero. Funciones puras.
++//
++// Si los saldos distintos de cero se reparten en k subgrupos que suman cero cada uno, cada
++// subgrupo de m miembros se salda con m - 1 pagos, así que hacen falta n - k pagos en total.
++// El mínimo sale del mayor k posible, que se busca recorriendo todos los subconjuntos de
++// miembros: unos 2^n · n pasos, inmediato para los grupos de una casa, un viaje o una cena.
++
++import { compararNombres } from "./gasto.ts";
++import type { Saldo } from "./saldo.ts";
++
++export interface PagoPropuesto {
++  paga: string;
++  recibe: string;
++  importeCentimos: number;
++}
++
++export type Liquidacion = { ok: true; pagos: PagoPropuesto[] } | { ok: false; error: string };
++
++// Los subconjuntos se indexan con máscaras de 32 bits, así que más miembros darían un
++// resultado falso. Antes de llegar aquí el cálculo ya sería muy lento.
++export const MAXIMO_DE_MIEMBROS_CON_SALDO = 30;
++
++// Con los mismos saldos devuelve siempre la misma lista, ordenada de mayor a menor importe;
++// si empatan, por quien paga, y si también coincide, por quien recibe (regla 13).
++export function calcularLiquidacion(saldos: readonly Saldo[]): Liquidacion {
++  // El orden alfabético fijo hace que el resultado no dependa del orden de los miembros en el grupo.
++  const conSaldo = saldos
++    .filter((saldo) => saldo.centimos !== 0)
++    .sort((a, b) => compararNombres(a.miembro, b.miembro));
++  if (conSaldo.length > MAXIMO_DE_MIEMBROS_CON_SALDO) {
++    return {
++      ok: false,
++      error:
++        `No se puede calcular la liquidación: hay ${conSaldo.length} miembros con saldo distinto de cero ` +
++        `y el máximo es ${MAXIMO_DE_MIEMBROS_CON_SALDO}.`,
++    };
++  }
++
++  const pagos = subgruposDeSumaCero(conSaldo.map((saldo) => saldo.centimos)).flatMap((indices) =>
++    saldarSubgrupo(indices.map((i) => conSaldo[i] as Saldo)),
++  );
++
++  pagos.sort(
++    (a, b) =>
++      b.importeCentimos - a.importeCentimos || compararNombres(a.paga, b.paga) || compararNombres(a.recibe, b.recibe),
++  );
++  return { ok: true, pagos };
++}
++
++// Reparte los índices en el mayor número posible de subgrupos que suman cero.
++function subgruposDeSumaCero(valores: readonly number[]): number[][] {
++  const n = valores.length;
++  const todos = (1 << n) - 1;
++  const suma = new Float64Array(1 << n);
++  // mejor[S]: el mayor número de subgrupos de suma cero en que se puede partir el subconjunto S.
++  const mejor = new Uint8Array(1 << n);
++
++  for (let s = 1; s <= todos; s++) {
++    const bajo = s & -s;
++    suma[s] = (suma[s ^ bajo] ?? 0) + (valores[31 - Math.clz32(bajo)] ?? 0);
++    let maximo = 0;
++    for (let resto = s; resto !== 0; resto &= resto - 1) {
++      maximo = Math.max(maximo, mejor[s ^ (resto & -resto)] ?? 0);
++    }
++    mejor[s] = maximo + (suma[s] === 0 ? 1 : 0);
++  }
++
++  // Se recorre hacia atrás quitando cada vez el miembro más tardío en orden alfabético que
++  // conserva el óptimo. Así se obtiene un orden de los miembros en el que la suma acumulada
++  // vuelve a cero exactamente al cerrar cada subgrupo.
++  const orden: number[] = [];
++  for (let s = todos; s !== 0; ) {
++    const cierra = suma[s] === 0 ? 1 : 0;
++    for (let i = n - 1; i >= 0; i--) {
++      const bit = 1 << i;
++      if (s & bit && (mejor[s ^ bit] ?? 0) + cierra === mejor[s]) {
++        orden.unshift(i);
++        s ^= bit;
++        break;
++      }
++    }
++  }
++
++  const subgrupos: number[][] = [];
++  let actual: number[] = [];
++  let acumulado = 0;
++  for (const i of orden) {
++    actual.push(i);
++    acumulado += valores[i] ?? 0;
++    if (acumulado === 0) {
++      subgrupos.push(actual);
++      actual = [];
++    }
++  }
++  return subgrupos;
++}
++
++// Salda un subgrupo de suma cero: el que más debe paga al que más se le debe, por el menor
++// de los dos importes. Cada pago deja a uno de los dos a cero, así que salen m - 1 pagos.
++// Los empates los decide el orden alfabético, que es el orden en que llegan los miembros.
++function saldarSubgrupo(miembros: readonly Saldo[]): PagoPropuesto[] {
++  const quedan = miembros.map((saldo) => ({ ...saldo }));
++  const pagos: PagoPropuesto[] = [];
++  for (;;) {
++    let deudor: Saldo | undefined;
++    let acreedor: Saldo | undefined;
++    for (const saldo of quedan) {
++      if (saldo.centimos < 0 && (deudor === undefined || saldo.centimos < deudor.centimos)) deudor = saldo;
++      if (saldo.centimos > 0 && (acreedor === undefined || saldo.centimos > acreedor.centimos)) acreedor = saldo;
++    }
++    if (deudor === undefined || acreedor === undefined) return pagos;
++    const importeCentimos = Math.min(-deudor.centimos, acreedor.centimos);
++    pagos.push({ paga: deudor.miembro, recibe: acreedor.miembro, importeCentimos });
++    deudor.centimos += importeCentimos;
++    acreedor.centimos -= importeCentimos;
++  }
++}
+diff --git a/src/dominio/saldo.ts b/src/dominio/saldo.ts
+new file mode 100644
+index 0000000..9c0492c
+--- /dev/null
++++ b/src/dominio/saldo.ts
+@@ -0,0 +1,35 @@
++// Saldo de cada miembro (reglas 8 y 9 de docs/domain-model.md). Funciones puras.
++
++import { repartirIgual, type GrupoConGastos } from "./gasto.ts";
++
++// Un pago registrado: un miembro le da un importe a otro.
++export interface Pago {
++  paga: string;
++  recibe: string;
++  importeCentimos: number;
++}
++
++export interface Saldo {
++  miembro: string;
++  centimos: number;
++}
++
++// Lo pagado en gastos, menos las partes, más lo pagado a otros, menos lo recibido.
++// Positivo: le deben. Negativo: debe. Devuelve un saldo por miembro, en el orden del grupo.
++export function calcularSaldos(grupo: GrupoConGastos, pagos: readonly Pago[] = []): Saldo[] {
++  const saldos = new Map<string, number>(grupo.miembros.map((miembro) => [miembro, 0]));
++  const sumar = (miembro: string, centimos: number) => saldos.set(miembro, (saldos.get(miembro) ?? 0) + centimos);
++
++  for (const gasto of grupo.gastos) {
++    sumar(gasto.pagador, gasto.importeCentimos);
++    for (const parte of repartirIgual(gasto.importeCentimos, gasto.participantes)) {
++      sumar(parte.miembro, -parte.centimos);
++    }
++  }
++  for (const pago of pagos) {
++    sumar(pago.paga, pago.importeCentimos);
++    sumar(pago.recibe, -pago.importeCentimos);
++  }
++
++  return grupo.miembros.map((miembro) => ({ miembro, centimos: saldos.get(miembro) ?? 0 }));
++}
+diff --git a/src/ordenes/liquidar.ts b/src/ordenes/liquidar.ts
+new file mode 100644
+index 0000000..8cfd46a
+--- /dev/null
++++ b/src/ordenes/liquidar.ts
+@@ -0,0 +1,60 @@
++// Orden "liquidar": propone la lista más corta de pagos que deja las cuentas del grupo a cero.
++// Solo lee el grupo: calcular la liquidación no cambia nada.
++
++import { leerGrupo, type LecturaDeGrupo } from "../almacen.ts";
++import { leerArgumentos } from "../argumentos.ts";
++import { formatearImporte } from "../dominio/dinero.ts";
++import { normalizarNombre } from "../dominio/grupo.ts";
++import { calcularLiquidacion } from "../dominio/liquidacion.ts";
++import { calcularSaldos } from "../dominio/saldo.ts";
++import { exito, fallo, type Contexto, type Resultado } from "./orden.ts";
++
++export const USO_LIQUIDAR = 'liquidar "<grupo>"';
++
++export function liquidar(args: string[], contexto: Contexto): Resultado {
++  const lectura = leerArgumentos(args, []);
++  if (!lectura.ok) {
++    return falloDeUso(lectura.error);
++  }
++  const { posicionales } = lectura.argumentos;
++  if (posicionales.length === 0) {
++    return falloDeUso("Falta el nombre del grupo.");
++  }
++  if (posicionales.length > 1) {
++    return falloDeUso(
++      `Sobra el argumento "${posicionales[1]}". Si el nombre del grupo tiene espacios, escríbelo entre comillas.`,
++    );
++  }
++  const [nombreDelGrupo = ""] = posicionales;
++
++  let leido: LecturaDeGrupo;
++  try {
++    leido = leerGrupo(contexto.carpetaDeDatos, nombreDelGrupo);
++  } catch (error) {
++    return fallo(`El grupo "${nombreDelGrupo}" no se puede leer: ${detalle(error)}.`);
++  }
++  if (leido.estado === "no-existe") {
++    return fallo(`No existe un grupo con el nombre "${normalizarNombre(nombreDelGrupo)}".`);
++  }
++  if (leido.estado === "ilegible") {
++    return fallo(`El grupo "${normalizarNombre(nombreDelGrupo)}" no se puede leer: ${leido.detalle}.`);
++  }
++
++  const liquidacion = calcularLiquidacion(calcularSaldos(leido.grupo));
++  if (!liquidacion.ok) {
++    return fallo(liquidacion.error);
++  }
++  const { pagos } = liquidacion;
++  if (pagos.length === 0) {
++    return exito("Las cuentas están a cero.");
++  }
++  return exito(pagos.map((pago) => `${pago.paga} paga ${formatearImporte(pago.importeCentimos)} a ${pago.recibe}`).join("\n"));
++}
++
++function falloDeUso(mensaje: string): Resultado {
++  return fallo(`${mensaje}\nUso: pnpm cuentas ${USO_LIQUIDAR}`);
++}
++
++function detalle(error: unknown): string {
++  return error instanceof Error ? error.message : String(error);
++}
+diff --git a/tests/cli.test.ts b/tests/cli.test.ts
+index 042033b..7f97ae1 100644
+--- a/tests/cli.test.ts
++++ b/tests/cli.test.ts
+@@ -27,6 +27,10 @@ describe("cli", () => {
+     );
+   });
+ 
++  it("la ayuda incluye liquidar con su uso", () => {
++    expect(ejecutar(["ayuda"]).salida).toMatch(/liquidar "<grupo>" +propone los pagos que dejan las cuentas a cero/);
++  });
++
+   it("trata como desconocidas gasto y gasto borrar", () => {
+     expect(ejecutar(["gasto"])).toMatchObject({ codigo: 1 });
+     expect(ejecutar(["gasto"]).salida).toContain("Orden desconocida: gasto\n");
+diff --git a/tests/liquidacion.test.ts b/tests/liquidacion.test.ts
+new file mode 100644
+index 0000000..8d5a74c
+--- /dev/null
++++ b/tests/liquidacion.test.ts
+@@ -0,0 +1,159 @@
++import { describe, expect, it } from "vitest";
++import { calcularLiquidacion, MAXIMO_DE_MIEMBROS_CON_SALDO, type PagoPropuesto } from "../src/dominio/liquidacion.ts";
++import type { Saldo } from "../src/dominio/saldo.ts";
++
++// Regla 10: el menor número de pagos propuestos que deja todos los saldos a cero.
++
++function saldos(valores: Record<string, number>): Saldo[] {
++  return Object.entries(valores).map(([miembro, centimos]) => ({ miembro, centimos }));
++}
++
++function calcular(iniciales: readonly Saldo[]): PagoPropuesto[] {
++  const liquidacion = calcularLiquidacion(iniciales);
++  if (!liquidacion.ok) throw new Error(liquidacion.error);
++  return liquidacion.pagos;
++}
++
++function pago(paga: string, recibe: string, importeCentimos: number): PagoPropuesto {
++  return { paga, recibe, importeCentimos };
++}
++
++// Aplica los pagos propuestos como si se registraran y devuelve los saldos que quedan.
++function aplicar(iniciales: readonly Saldo[], pagos: readonly PagoPropuesto[]): number[] {
++  const quedan = new Map(iniciales.map((saldo) => [saldo.miembro, saldo.centimos]));
++  for (const p of pagos) {
++    quedan.set(p.paga, (quedan.get(p.paga) ?? 0) + p.importeCentimos);
++    quedan.set(p.recibe, (quedan.get(p.recibe) ?? 0) - p.importeCentimos);
++  }
++  return [...quedan.values()];
++}
++
++// El mayor número de subgrupos de suma cero en que se pueden repartir los saldos, por fuerza bruta.
++function maximoDeSubgrupos(valores: readonly number[]): number {
++  if (valores.length === 0) return 0;
++  const [primero = 0, ...resto] = valores;
++  let mejor = 0;
++  for (let mascara = 0; mascara < 1 << resto.length; mascara++) {
++    const dentro = resto.filter((_, i) => mascara & (1 << i));
++    if (dentro.reduce((a, b) => a + b, primero) !== 0) continue;
++    const fuera = resto.filter((_, i) => !(mascara & (1 << i)));
++    mejor = Math.max(mejor, 1 + maximoDeSubgrupos(fuera));
++  }
++  return mejor;
++}
++
++// Generador pseudoaleatorio con semilla, para que los casos sean siempre los mismos.
++function generador(semilla: number): () => number {
++  let estado = semilla;
++  return () => {
++    estado = (estado * 1103515245 + 12345) % 2147483648;
++    return estado / 2147483648;
++  };
++}
++
++describe("calcularLiquidacion", () => {
++  it("gana al método intuitivo: 3 pagos donde el intuitivo propone 4", () => {
++    expect(calcular(saldos({ Ana: 500, Bea: 400, Carlos: -400, Dani: -300, Eva: -200 }))).toEqual([
++      pago("Carlos", "Bea", 400),
++      pago("Dani", "Ana", 300),
++      pago("Eva", "Ana", 200),
++    ]);
++  });
++
++  it("ordena por importe antes que por nombre", () => {
++    expect(calcular(saldos({ Ana: 500, Bea: -200, Carlos: -300 }))).toEqual([
++      pago("Carlos", "Ana", 300),
++      pago("Bea", "Ana", 200),
++    ]);
++  });
++
++  it("con importes iguales ordena por quien paga", () => {
++    expect(calcular(saldos({ Ana: 666, Bea: -333, Carlos: -333 }))).toEqual([
++      pago("Bea", "Ana", 333),
++      pago("Carlos", "Ana", 333),
++    ]);
++  });
++
++  it("entre dos particiones igual de cortas elige siempre la misma", () => {
++    expect(calcular(saldos({ Ana: 200, Bea: 200, Carlos: -200, Dani: -200 }))).toEqual([
++      pago("Carlos", "Ana", 200),
++      pago("Dani", "Bea", 200),
++    ]);
++  });
++
++  it("salda un subgrupo que no se puede partir con un pago menos que miembros", () => {
++    expect(calcular(saldos({ Ana: 500, Bea: 300, Carlos: -400, Dani: -400 }))).toEqual([
++      pago("Carlos", "Ana", 400),
++      pago("Dani", "Bea", 300),
++      pago("Dani", "Ana", 100),
++    ]);
++  });
++
++  it("con el mismo importe y quien paga, ordena por quien recibe", () => {
++    expect(calcular(saldos({ Bea: 100, Ana: 100, Carlos: -200 }))).toEqual([
++      pago("Carlos", "Ana", 100),
++      pago("Carlos", "Bea", 100),
++    ]);
++  });
++
++  it("sin saldos o con todos a cero no propone ningún pago", () => {
++    expect(calcular([])).toEqual([]);
++    expect(calcular(saldos({ Ana: 0, Bea: 0, Carlos: 0 }))).toEqual([]);
++  });
++
++  it("los miembros con saldo cero no aparecen en ningún pago", () => {
++    expect(calcular(saldos({ Ana: 0, Bea: 300, Carlos: 0, Dani: -300 }))).toEqual([pago("Dani", "Bea", 300)]);
++  });
++
++  it("el resultado no depende del orden en que llegan los miembros", () => {
++    const base = { Ana: 500, Bea: 300, Carlos: -400, Dani: -400, Eva: 200, Fede: -200 };
++    const esperado = calcular(saldos(base));
++    const alReves = Object.fromEntries(Object.entries(base).reverse());
++    const mezclado = { Dani: -400, Ana: 500, Fede: -200, Bea: 300, Eva: 200, Carlos: -400 };
++    expect(calcular(saldos(alReves))).toEqual(esperado);
++    expect(calcular(saldos(mezclado))).toEqual(esperado);
++  });
++
++  it("ordena los nombres sin distinguir mayúsculas ni tildes", () => {
++    expect(calcular(saldos({ carlos: 300, Ángel: -100, bea: -100, Beto: -100 }))).toEqual([
++      pago("Ángel", "carlos", 100),
++      pago("bea", "carlos", 100),
++      pago("Beto", "carlos", 100),
++    ]);
++  });
++
++  it("siempre deja los saldos a cero con el mínimo de pagos", () => {
++    const azar = generador(7);
++    for (let caso = 0; caso < 200; caso++) {
++      const n = 2 + Math.floor(azar() * 6);
++      const valores = Array.from({ length: n - 1 }, () => Math.floor(azar() * 11) - 5);
++      valores.push(-valores.reduce((a, b) => a + b, 0));
++      const iniciales = valores.map((centimos, i) => ({ miembro: `M${i}`, centimos }));
++      const pagos = calcular(iniciales);
++
++      expect(aplicar(iniciales, pagos).every((centimos) => centimos === 0)).toBe(true);
++      expect(pagos.every((p) => Number.isInteger(p.importeCentimos) && p.importeCentimos > 0)).toBe(true);
++      const conSaldo = valores.filter((centimos) => centimos !== 0);
++      expect(pagos.length).toBe(conSaldo.length - maximoDeSubgrupos(conSaldo));
++    }
++  });
++
++  it("resuelve un grupo de 20 miembros con saldo en poco tiempo", () => {
++    const valores: Record<string, number> = {};
++    for (let i = 0; i < 19; i++) valores[`Miembro ${String(i).padStart(2, "0")}`] = 2 ** i;
++    valores["Miembro 19"] = -(2 ** 19 - 1);
++    const pagos = calcular(saldos(valores));
++    expect(pagos).toHaveLength(19);
++    expect(pagos.every((p) => p.paga === "Miembro 19")).toBe(true);
++  });
++
++  it("con más miembros con saldo de los que puede calcular, devuelve un error en vez de un resultado falso", () => {
++    const valores: Record<string, number> = {};
++    for (let i = 0; i < MAXIMO_DE_MIEMBROS_CON_SALDO; i++) valores[`Miembro ${String(i).padStart(2, "0")}`] = 1;
++    valores["Último"] = -MAXIMO_DE_MIEMBROS_CON_SALDO;
++    expect(calcularLiquidacion(saldos(valores))).toEqual({
++      ok: false,
++      error: `No se puede calcular la liquidación: hay ${MAXIMO_DE_MIEMBROS_CON_SALDO + 1} miembros con saldo distinto de cero y el máximo es ${MAXIMO_DE_MIEMBROS_CON_SALDO}.`,
++    });
++  });
++});
+diff --git a/tests/liquidar.test.ts b/tests/liquidar.test.ts
+new file mode 100644
+index 0000000..d78dcb1
+--- /dev/null
++++ b/tests/liquidar.test.ts
+@@ -0,0 +1,134 @@
++import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { afterEach, beforeEach, describe, expect, it } from "vitest";
++import { ejecutar } from "../src/cli.ts";
++
++// Escenarios de liquidar un grupo, a través de ejecutar y con una carpeta temporal.
++let raiz: string;
++let datos: string;
++
++beforeEach(() => {
++  raiz = mkdtempSync(join(tmpdir(), "cuentas-claras-"));
++  datos = join(raiz, "datos");
++});
++
++afterEach(() => {
++  rmSync(raiz, { recursive: true, force: true });
++});
++
++function cuentas(...args: string[]) {
++  return ejecutar(args, { CUENTAS_DIR: datos });
++}
++
++const fichero = (nombre = "piso-lavapies.json") => join(datos, nombre);
++const texto = (nombre?: string) => readFileSync(fichero(nombre), "utf8");
++
++const USO = 'Uso: pnpm cuentas liquidar "<grupo>"';
++
++function crearPiso(miembros = "Ana,Bea,Carlos") {
++  expect(cuentas("grupo", "crear", "Piso Lavapiés", "--miembros", miembros).codigo).toBe(0);
++}
++
++function anotar(concepto: string, importe: string, pagador: string, participantes?: string) {
++  const args = ["gasto", "anotar", "Piso Lavapiés", concepto, "--importe", importe, "--pagador", pagador];
++  if (participantes !== undefined) args.push("--participantes", participantes);
++  expect(cuentas(...args).codigo).toBe(0);
++}
++
++describe("liquidar", () => {
++  it("propone 3 pagos donde el método intuitivo propondría 4", () => {
++    crearPiso("Ana,Bea,Carlos,Dani,Eva");
++    anotar("Entradas", "3,00", "Ana", "Dani");
++    anotar("Bocadillo", "2,00", "Ana", "Eva");
++    anotar("Gasolina", "4,00", "Bea", "Carlos");
++    expect(cuentas("liquidar", "Piso Lavapiés")).toEqual({
++      codigo: 0,
++      salida: "Carlos paga 4,00 € a Bea\nDani paga 3,00 € a Ana\nEva paga 2,00 € a Ana",
++    });
++  });
++
++  it("cena de 10,00 € que paga Ana entre todos: Bea y Carlos le pagan 3,33 € cada uno", () => {
++    crearPiso();
++    anotar("Cena", "10,00", "Ana");
++    expect(cuentas("liquidar", "Piso Lavapiés")).toEqual({
++      codigo: 0,
++      salida: "Bea paga 3,33 € a Ana\nCarlos paga 3,33 € a Ana",
++    });
++  });
++
++  it("un grupo recién creado tiene las cuentas a cero", () => {
++    crearPiso();
++    expect(cuentas("liquidar", "Piso Lavapiés")).toEqual({ codigo: 0, salida: "Las cuentas están a cero." });
++  });
++
++  it("gastos que se compensan dejan las cuentas a cero", () => {
++    crearPiso();
++    anotar("Café", "5,00", "Ana", "Bea");
++    anotar("Té", "5,00", "Bea", "Ana");
++    expect(cuentas("liquidar", "Piso Lavapiés")).toEqual({ codigo: 0, salida: "Las cuentas están a cero." });
++  });
++
++  it("lee un fichero sin gastos, de antes de que existieran", () => {
++    mkdirSync(datos, { recursive: true });
++    writeFileSync(fichero(), JSON.stringify({ nombre: "Piso Lavapiés", miembros: ["Ana", "Bea"] }));
++    expect(cuentas("liquidar", "Piso Lavapiés")).toEqual({ codigo: 0, salida: "Las cuentas están a cero." });
++  });
++
++  it("encuentra el grupo aunque se escriba con otras mayúsculas o sin tildes", () => {
++    crearPiso();
++    anotar("Cena", "10,00", "Ana");
++    expect(cuentas("liquidar", "piso lavapies").salida).toBe("Bea paga 3,33 € a Ana\nCarlos paga 3,33 € a Ana");
++  });
++
++  it("no cambia el fichero del grupo y da siempre la misma salida", () => {
++    crearPiso();
++    anotar("Cena", "10,00", "Ana");
++    const antes = texto();
++    const primera = cuentas("liquidar", "Piso Lavapiés");
++    const segunda = cuentas("liquidar", "Piso Lavapiés");
++    expect(texto()).toBe(antes);
++    expect(segunda).toEqual(primera);
++  });
++
++  it("falla con un mensaje si hay más miembros con saldo de los que puede calcular", () => {
++    const miembros = Array.from({ length: 32 }, (_, i) => `Miembro ${String(i).padStart(2, "0")}`);
++    crearPiso(miembros.join(","));
++    for (const miembro of miembros.slice(1)) anotar(`Gasto de ${miembro}`, "1,00", "Miembro 00", miembro);
++    expect(cuentas("liquidar", "Piso Lavapiés")).toEqual({
++      codigo: 1,
++      salida: "No se puede calcular la liquidación: hay 32 miembros con saldo distinto de cero y el máximo es 30.",
++    });
++  });
++
++  it("falla si el grupo no existe", () => {
++    expect(cuentas("liquidar", "Nadie")).toEqual({ codigo: 1, salida: 'No existe un grupo con el nombre "Nadie".' });
++  });
++
++  it("falla si el fichero del grupo no se puede leer", () => {
++    mkdirSync(datos, { recursive: true });
++    writeFileSync(fichero(), "{ roto");
++    expect(cuentas("liquidar", "Piso Lavapiés")).toEqual({
++      codigo: 1,
++      salida: 'El grupo "Piso Lavapiés" no se puede leer: no es JSON válido.',
++    });
++  });
++
++  it("falla con el uso si falta el nombre del grupo", () => {
++    expect(cuentas("liquidar")).toEqual({ codigo: 1, salida: `Falta el nombre del grupo.\n${USO}` });
++  });
++
++  it("falla con el uso si sobra un argumento", () => {
++    expect(cuentas("liquidar", "Piso", "Lavapiés")).toEqual({
++      codigo: 1,
++      salida: `Sobra el argumento "Lavapiés". Si el nombre del grupo tiene espacios, escríbelo entre comillas.\n${USO}`,
++    });
++  });
++
++  it("falla con el uso si recibe una opción", () => {
++    expect(cuentas("liquidar", "Piso Lavapiés", "--importe", "3")).toEqual({
++      codigo: 1,
++      salida: `Opción desconocida: --importe\n${USO}`,
++    });
++  });
++});
+diff --git a/tests/saldo.test.ts b/tests/saldo.test.ts
+new file mode 100644
+index 0000000..d803a93
+--- /dev/null
++++ b/tests/saldo.test.ts
+@@ -0,0 +1,83 @@
++import { describe, expect, it } from "vitest";
++import type { Gasto, GrupoConGastos } from "../src/dominio/gasto.ts";
++import { calcularSaldos, type Pago } from "../src/dominio/saldo.ts";
++
++// Regla 8: lo pagado en gastos, menos las partes, más lo pagado a otros, menos lo recibido.
++
++function grupo(gastos: Gasto[], miembros = ["Ana", "Bea", "Carlos"]): GrupoConGastos {
++  return { nombre: "Piso", miembros, gastos };
++}
++
++function gasto(id: number, importeCentimos: number, pagador: string, participantes: string[]): Gasto {
++  return { id, concepto: `Gasto ${id}`, importeCentimos, pagador, participantes };
++}
++
++const cena = gasto(1, 1000, "Ana", ["Ana", "Bea", "Carlos"]);
++
++function suma(saldos: { centimos: number }[]): number {
++  return saldos.reduce((total, saldo) => total + saldo.centimos, 0);
++}
++
++describe("calcularSaldos", () => {
++  it("cena de 10,00 € que paga Ana entre los tres: Ana +6,66 €, Bea y Carlos -3,33 €", () => {
++    expect(calcularSaldos(grupo([cena]))).toEqual([
++      { miembro: "Ana", centimos: 666 },
++      { miembro: "Bea", centimos: -333 },
++      { miembro: "Carlos", centimos: -333 },
++    ]);
++  });
++
++  it("taxi de 20,00 € que paga Bea entre Bea y Carlos: el saldo de Ana no cambia", () => {
++    expect(calcularSaldos(grupo([gasto(1, 2000, "Bea", ["Bea", "Carlos"])]))).toEqual([
++      { miembro: "Ana", centimos: 0 },
++      { miembro: "Bea", centimos: 1000 },
++      { miembro: "Carlos", centimos: -1000 },
++    ]);
++  });
++
++  it("sin gastos ni pagos, todos los saldos son cero", () => {
++    expect(calcularSaldos(grupo([]))).toEqual([
++      { miembro: "Ana", centimos: 0 },
++      { miembro: "Bea", centimos: 0 },
++      { miembro: "Carlos", centimos: 0 },
++    ]);
++  });
++
++  it("si el pagador no participa, todo el importe cuenta a su favor", () => {
++    expect(calcularSaldos(grupo([gasto(1, 900, "Carlos", ["Ana", "Bea"])]))).toEqual([
++      { miembro: "Ana", centimos: -450 },
++      { miembro: "Bea", centimos: -450 },
++      { miembro: "Carlos", centimos: 900 },
++    ]);
++  });
++
++  it("un gasto cuyo único participante es el pagador no cambia ningún saldo", () => {
++    const saldos = calcularSaldos(grupo([gasto(1, 500, "Bea", ["Bea"])]));
++    expect(saldos.map((saldo) => saldo.centimos)).toEqual([0, 0, 0]);
++  });
++
++  it("un pago de Bea a Ana por 3,33 € deja a Bea a cero", () => {
++    const pagos: Pago[] = [{ paga: "Bea", recibe: "Ana", importeCentimos: 333 }];
++    expect(calcularSaldos(grupo([cena]), pagos)).toEqual([
++      { miembro: "Ana", centimos: 333 },
++      { miembro: "Bea", centimos: 0 },
++      { miembro: "Carlos", centimos: -333 },
++    ]);
++  });
++
++  it("un pago mayor que lo que debe quien paga cambia de signo los saldos de los dos", () => {
++    const pagos: Pago[] = [{ paga: "Bea", recibe: "Ana", importeCentimos: 1000 }];
++    expect(calcularSaldos(grupo([cena]), pagos)).toEqual([
++      { miembro: "Ana", centimos: -334 },
++      { miembro: "Bea", centimos: 667 },
++      { miembro: "Carlos", centimos: -333 },
++    ]);
++  });
++
++  it("los saldos siempre suman cero", () => {
++    const gastos = [cena, gasto(2, 2000, "Bea", ["Bea", "Carlos"]), gasto(3, 1001, "Carlos", ["Ana", "Bea", "Carlos"])];
++    const pagos: Pago[] = [{ paga: "Carlos", recibe: "Ana", importeCentimos: 250 }];
++    expect(suma(calcularSaldos(grupo(gastos)))).toBe(0);
++    expect(suma(calcularSaldos(grupo(gastos), pagos))).toBe(0);
++  });
++});

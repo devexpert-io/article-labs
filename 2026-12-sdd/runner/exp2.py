@@ -69,17 +69,20 @@ def diff_desde(repo: Path, base: str) -> dict:
             "lineas_codigo": sum(f["mas"] + f["menos"] for f in ficheros if f["ruta"].startswith(("src/", "tests/")))}
 
 
-def ejecutar(mid: str, eid: str, rep: int) -> dict:
-    salida = RES / mid / eid / f"rep-{rep}"
+def ejecutar(mid: str, eid: str, rep: int, desde: Path | None = None, res: Path = RES, scr: Path = SCR) -> dict:
+    """`desde`: repo del que parte (variante encadenada: el que dejó el encargo anterior). Si no, la preparación."""
+    salida = res / mid / eid / f"rep-{rep}"
     if (salida / "resumen.json").exists():
         return json.loads((salida / "resumen.json").read_text())
     m, e = metodos.METODOS[mid], ENCARGOS[eid]
-    base_dir = SCR / mid / eid / f"rep-{rep}"
+    base_dir = scr / mid / eid / f"rep-{rep}"
     if base_dir.exists():
         shutil.rmtree(base_dir)
     repo = base_dir / "repo"
     base_dir.mkdir(parents=True)
-    subprocess.run(["cp", "-a", str(metodos.preparada(m)), str(repo)], check=True)
+    subprocess.run(["cp", "-a", str(desde or metodos.preparada(m)), str(repo)], check=True)
+    if desde:
+        metodos.commit(repo, "estado que dejó el encargo anterior")
     if m.preparar_encargo:
         m.preparar_encargo(repo, e)
     metodos.commit(repo, f"encargo: {eid}")
@@ -183,6 +186,22 @@ def ejecutar(mid: str, eid: str, rep: int) -> dict:
     return resumen
 
 
+ORDEN_ENCADENADO = ["saldos", "reparto", "liquidar", "sobrantes"]
+
+
+def encadenado(rep: int, mid: str = "07-compound") -> list[dict]:
+    """Los 4 encargos seguidos sobre el mismo repo: cada uno parte del que dejó el anterior (con sus docs/solutions de
+    /ce-compound). Se corrige cada encargo al terminarlo. Resultados en resultados/exp2-encadenado/."""
+    res, scr = LAB / "resultados" / "exp2-encadenado", semilla.SCR / "exp2-encadenado"
+    previo, salidas = None, []
+    for eid in ORDEN_ENCADENADO:
+        r = ejecutar(mid, eid, rep, desde=previo, res=res, scr=scr)
+        salidas.append(r)
+        print(linea(r), flush=True)
+        previo = scr / mid / eid / f"rep-{rep}" / "repo"
+    return salidas
+
+
 def linea(r: dict) -> str:
     c = r["calificacion"]
     dec = c["decisiones"]
@@ -197,28 +216,30 @@ UMBRAL_5H = 0.70
 
 
 def cuota_reciente() -> dict:
-    """La última cuota de la suscripción que ha visto alguna ejecución (rate_limit_event del stream)."""
-    ultimos = sorted(SCR.glob("*/*/rep-*/logs/turno-*.json"), key=lambda p: p.stat().st_mtime)[-5:]
+    """La ventana de 5 horas de la suscripción según el último rate_limit_event de alguna ejecución:
+    {"uso": 0.87, "reinicio": <epoch>}."""
+    ultimos = sorted(SCR.glob("*/*/rep-*/logs/turno-*.jsonl"), key=lambda p: p.stat().st_mtime)[-5:]
     for f in reversed(ultimos):
-        try:
-            c = json.loads(f.read_text()).get("cuota")
-        except (OSError, json.JSONDecodeError):
-            continue
-        if c:
-            return c
+        for linea in reversed(f.read_text(errors="replace").splitlines()):
+            if '"rate_limit_event"' not in linea:
+                continue
+            try:
+                v = json.loads(linea)["rate_limit_info"]["unifiedWindows"]["five_hour"]
+                return {"uso": v.get("utilization") or 0, "reinicio": v.get("resetsAt") or 0}
+            except (json.JSONDecodeError, KeyError, TypeError):
+                continue
     return {}
 
 
 def esperar_cuota():
-    """Antes de cada ejecución: si la ventana de 5 horas pasa del umbral, espera (deja margen a Antonio)."""
-    while True:
-        uso = (cuota_reciente().get("five_hour") or {}).get("uso") or 0
-        if uso < UMBRAL_5H:
-            return
-        print(f"cuota de 5 h al {uso:.0%}: espero 10 minutos", flush=True)
-        time.sleep(600)
-        # La cuota solo se actualiza cuando corre algo: tras esperar, se deja pasar una ejecución para volver a medir.
+    """Antes de cada ejecución: si la ventana de 5 horas pasa del umbral, espera a que se reinicie (deja margen a
+    Antonio). En el lote del 29-nov, esperar 10 minutos y dejar pasar una ejecución la llevó al 87 %."""
+    c = cuota_reciente()
+    if (c.get("uso") or 0) < UMBRAL_5H:
         return
+    while time.time() < c["reinicio"] + 60:
+        print(f"cuota de 5 h al {c['uso']:.0%}: espero al reinicio ({time.strftime('%H:%M', time.localtime(c['reinicio']))})", flush=True)
+        time.sleep(min(600, max(30, c["reinicio"] + 60 - time.time())))
 
 
 def lote(mids, eids, reps, paralelo):
@@ -241,7 +262,11 @@ def lote(mids, eids, reps, paralelo):
 
 if __name__ == "__main__":
     import sys
-    if len(sys.argv) > 1 and sys.argv[1] == "lote":
+    if len(sys.argv) > 1 and sys.argv[1] == "encadenado":
+        for rep in [int(x) for x in (sys.argv[2:] or ["1", "2", "3"])]:
+            esperar_cuota()
+            encadenado(rep)
+    elif len(sys.argv) > 1 and sys.argv[1] == "lote":
         p = argparse.ArgumentParser()
         p.add_argument("lote")
         p.add_argument("--metodos", default=",".join(metodos.METODOS))

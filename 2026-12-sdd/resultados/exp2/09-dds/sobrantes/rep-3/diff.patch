@@ -1,0 +1,218 @@
+diff --git a/docs/domain-model.md b/docs/domain-model.md
+index 64ef728..2a1be77 100644
+--- a/docs/domain-model.md
++++ b/docs/domain-model.md
+@@ -21,7 +21,7 @@
+ 1. Los importes van en euros con dos decimales. Por dentro se guardan en céntimos, como números enteros: 12,50 € son 1250 céntimos. Nunca se calcula con decimales.
+ 2. Un importe tiene que ser mayor que cero. Vale para gastos y para pagos.
+ 3. Un grupo tiene al menos 2 miembros y cada nombre aparece una sola vez. Dos nombres son el mismo si solo cambian las mayúsculas, las tildes, los espacios o los signos: "Ana" y "ana", "Ángel" y "Angel". Cada nombre se guarda como se escribió, sin espacios de sobra, y tiene que tener al menos una letra o un número.
+-4. Un gasto se reparte a partes iguales entre sus participantes. Si sobran céntimos, se reparten de uno en uno entre los participantes por orden alfabético. Ejemplo: 10,00 € entre Ana, Bea y Carlos son 3,34 € para Ana y 3,33 € para Bea y para Carlos.
++4. Un gasto se reparte a partes iguales entre sus participantes. Si sobran céntimos, se reparten de uno en uno. Si el pagador participa, el primero es para él y los demás van por orden alfabético al resto de participantes. Ejemplo: 10,03 € que paga Carlos entre Ángel, Bea, Carlos y Dani son 2,51 € para Carlos, Ángel y Bea, y 2,50 € para Dani. Si el pagador no participa, todos van por orden alfabético: 10,00 € que paga Ana entre Bea, Carlos y Dani son 3,34 € para Bea y 3,33 € para Carlos y Dani.
+ 5. Las partes de un gasto suman exactamente su importe.
+ 6. Si no se indican participantes, el gasto se reparte entre todos los miembros del grupo.
+ 7. El pagador y los participantes de un gasto son miembros del grupo. Un pago va de un miembro a otro miembro distinto del mismo grupo.
+@@ -30,7 +30,7 @@
+ 10. La liquidación es la lista con el menor número de pagos propuestos que deja todos los saldos a cero. Calcularla no cambia nada: los pagos solo cuentan cuando se registran.
+ 11. Dos grupos no pueden tener el mismo nombre, comparado igual que los nombres de los miembros.
+ 12. Cada gasto tiene un identificador entero dentro de su grupo: el mayor que ya existe más uno. No cambia y no se reutiliza.
+-13. El orden alfabético de la regla 4 no distingue mayúsculas ni tildes: "Ángel" va antes que "Bea" y "carlos" después.
++13. El orden alfabético de la regla 4, participe el pagador o no, no distingue mayúsculas ni tildes: "Ángel" va antes que "Bea" y "carlos" después.
+ 
+ ## States and Lifecycles
+ 
+@@ -42,12 +42,13 @@
+ ## Important Scenarios
+ 
+ - Cena de 10,00 € que paga Ana entre Ana, Bea y Carlos: las partes son 3,34 € (Ana), 3,33 € (Bea) y 3,33 € (Carlos). Saldos: Ana +6,66 €, Bea -3,33 € y Carlos -3,33 €. Suman cero.
++- La misma cena, pero la paga Carlos: las partes son 3,33 € (Ana), 3,33 € (Bea) y 3,34 € (Carlos). Saldos: Ana -3,33 €, Bea -3,33 € y Carlos +6,66 €.
+ - Taxi de 20,00 € que paga Bea solo entre Bea y Carlos: Ana no participa y su saldo no cambia.
+ - Liquidar y pagar: si se registran todos los pagos que propone la liquidación, todos los saldos quedan a cero y una liquidación nueva sale vacía.
+ 
+ ## Edge Cases
+ 
+-- Importe que no se divide exacto: siempre sobran menos céntimos que participantes, así que nadie recibe más de un céntimo de más.
++- Importe que no se divide exacto: siempre sobran menos céntimos que participantes, así que nadie recibe más de un céntimo de más. Si el pagador participa, siempre recibe uno.
+ - El pagador no está entre los participantes: paga, pero no le toca parte. Por ejemplo, invita a los demás.
+ - Gasto con un solo participante: ese participante tiene todo el importe. Si es el propio pagador, ningún saldo cambia.
+ - Grupo sin gastos ni pagos: todos los saldos son cero y la liquidación está vacía.
+diff --git a/src/dominio/gasto.ts b/src/dominio/gasto.ts
+index 042af8d..1e09774 100644
+--- a/src/dominio/gasto.ts
++++ b/src/dominio/gasto.ts
+@@ -29,13 +29,19 @@ export interface DatosDelGasto {
+ 
+ export type Anotacion = { ok: true; grupo: GrupoConGastos; gasto: Gasto } | { ok: false; error: string };
+ 
+-// Reparte el importe a partes iguales. Los céntimos sobrantes van de uno en uno a los
+-// participantes por orden alfabético, sin mayúsculas ni tildes. Devuelve las partes en ese orden.
+-export function repartirIgual(importeCentimos: number, participantes: readonly string[]): Parte[] {
++// Reparte el importe a partes iguales (reglas 4, 5 y 13). Los céntimos sobrantes van de uno en uno:
++// si el pagador participa, el primero es para él y los demás van por orden alfabético al resto de
++// participantes; si no participa, todos van por orden alfabético. El orden alfabético no distingue
++// mayúsculas ni tildes. Nadie recibe más de un céntimo de más. Devuelve las partes en orden alfabético.
++export function repartirIgual(importeCentimos: number, participantes: readonly string[], pagador: string): Parte[] {
+   const ordenados = [...participantes].sort((a, b) => compararNombres(a, b));
+   const base = Math.floor(importeCentimos / ordenados.length);
+   const sobrantes = importeCentimos % ordenados.length;
+-  return ordenados.map((miembro, i) => ({ miembro, centimos: base + (i < sobrantes ? 1 : 0) }));
++  const prioridad = ordenados.includes(pagador)
++    ? [pagador, ...ordenados.filter((miembro) => miembro !== pagador)]
++    : ordenados;
++  const conSobrante = new Set(prioridad.slice(0, sobrantes));
++  return ordenados.map((miembro) => ({ miembro, centimos: base + (conSobrante.has(miembro) ? 1 : 0) }));
+ }
+ 
+ export function compararNombres(a: string, b: string): number {
+diff --git a/src/ordenes/gasto-anotar.ts b/src/ordenes/gasto-anotar.ts
+index ea1e4b1..1a109f4 100644
+--- a/src/ordenes/gasto-anotar.ts
++++ b/src/ordenes/gasto-anotar.ts
+@@ -62,7 +62,7 @@ export function gastoAnotar(args: string[], contexto: Contexto): Resultado {
+     return fallo(`No se pudo guardar el gasto en ${contexto.carpetaDeDatos}: ${detalle(error)}.`);
+   }
+ 
+-  const partes = repartirIgual(gasto.importeCentimos, gasto.participantes).map(
++  const partes = repartirIgual(gasto.importeCentimos, gasto.participantes, gasto.pagador).map(
+     (parte) => `${parte.miembro} ${formatearImporte(parte.centimos)}`,
+   );
+   return exito(
+diff --git a/tests/gasto-anotar.test.ts b/tests/gasto-anotar.test.ts
+index 75793d9..aa1bc32 100644
+--- a/tests/gasto-anotar.test.ts
++++ b/tests/gasto-anotar.test.ts
+@@ -30,25 +30,25 @@ function crearPiso() {
+ }
+ 
+ describe("gasto anotar", () => {
+-  it("escenario 1: reparte entre todos y el céntimo que sobra es para Ana aunque pague Carlos", () => {
++  it("escenario 1: reparte entre todos y el céntimo que sobra es para Carlos, que paga", () => {
+     crearPiso();
+     const r = cuentas("gasto", "anotar", "Piso Lavapiés", "Cena", "--importe", "10,00", "--pagador", "Carlos");
+     expect(r).toEqual({
+       codigo: 0,
+-      salida: 'Gasto 1 anotado en "Piso Lavapiés": "Cena", 10,00 €, pagado por Carlos. Partes: Ana 3,34 €, Bea 3,33 € y Carlos 3,33 €.',
++      salida: 'Gasto 1 anotado en "Piso Lavapiés": "Cena", 10,00 €, pagado por Carlos. Partes: Ana 3,33 €, Bea 3,33 € y Carlos 3,34 €.',
+     });
+     expect(leer().gastos).toEqual([
+       { id: 1, concepto: "Cena", importeCentimos: 1000, pagador: "Carlos", participantes: ["Ana", "Bea", "Carlos"] },
+     ]);
+   });
+ 
+-  it("escenario 2: céntimos sobrantes por orden alfabético, sin mayúsculas ni tildes", () => {
++  it("escenario 2: el pagador recibe un céntimo y el resto va por orden alfabético, sin mayúsculas ni tildes", () => {
+     cuentas("grupo", "crear", "Viaje a Oporto", "--miembros", "Bea,carlos,Ángel,Dani");
+-    const r = cuentas("gasto", "anotar", "Viaje a Oporto", "Peaje", "--importe", "10,02", "--pagador", "Dani");
++    const r = cuentas("gasto", "anotar", "Viaje a Oporto", "Peaje", "--importe", "10,03", "--pagador", "carlos");
+     expect(r).toEqual({
+       codigo: 0,
+       salida:
+-        'Gasto 1 anotado en "Viaje a Oporto": "Peaje", 10,02 €, pagado por Dani. Partes: Ángel 2,51 €, Bea 2,51 €, carlos 2,50 € y Dani 2,50 €.',
++        'Gasto 1 anotado en "Viaje a Oporto": "Peaje", 10,03 €, pagado por carlos. Partes: Ángel 2,51 €, Bea 2,51 €, carlos 2,51 € y Dani 2,50 €.',
+     });
+   });
+ 
+@@ -62,6 +62,15 @@ describe("gasto anotar", () => {
+     expect(leer().gastos[0]).toMatchObject({ id: 1, pagador: "Ana", participantes: ["Bea", "Carlos"] });
+   });
+ 
++  it("escenario 3b: si el pagador no participa, los sobrantes van por orden alfabético", () => {
++    cuentas("grupo", "crear", "Viaje a Oporto", "--miembros", "Bea,carlos,Ángel,Dani");
++    const r = cuentas("gasto", "anotar", "Viaje a Oporto", "Cena", "--importe", "10,00", "--pagador", "Dani", "--participantes", "Bea,carlos,Ángel");
++    expect(r).toEqual({
++      codigo: 0,
++      salida: 'Gasto 1 anotado en "Viaje a Oporto": "Cena", 10,00 €, pagado por Dani. Partes: Ángel 3,34 €, Bea 3,33 € y carlos 3,33 €.',
++    });
++  });
++
+   it("escenario 4: el grupo, el pagador y los participantes se resuelven como los del grupo", () => {
+     crearPiso();
+     const r = cuentas("gasto", "anotar", "piso lavapies", "Pan", "--importe", "3", "--pagador", "ana", "--participantes", "béa,carlos");
+diff --git a/tests/gasto.test.ts b/tests/gasto.test.ts
+index eac5a79..ec7a49d 100644
+--- a/tests/gasto.test.ts
++++ b/tests/gasto.test.ts
+@@ -4,40 +4,68 @@ import { anotarGasto, repartirIgual, type GrupoConGastos } from "../src/dominio/
+ const piso: GrupoConGastos = { nombre: "Piso Lavapiés", miembros: ["Ana", "Bea", "Carlos"], gastos: [] };
+ 
+ describe("repartirIgual", () => {
+-  it("10,00 € entre Ana, Bea y Carlos: el céntimo que sobra es para Ana", () => {
+-    expect(repartirIgual(1000, ["Carlos", "Bea", "Ana"])).toEqual([
+-      { miembro: "Ana", centimos: 334 },
++  it("10,00 € que paga Carlos entre Ana, Bea y Carlos: el céntimo que sobra es para Carlos", () => {
++    expect(repartirIgual(1000, ["Carlos", "Bea", "Ana"], "Carlos")).toEqual([
++      { miembro: "Ana", centimos: 333 },
+       { miembro: "Bea", centimos: 333 },
+-      { miembro: "Carlos", centimos: 333 },
++      { miembro: "Carlos", centimos: 334 },
+     ]);
+   });
+ 
+-  it("ordena sin mayúsculas ni tildes y reparte los sobrantes de uno en uno", () => {
+-    expect(repartirIgual(1002, ["Bea", "carlos", "Ángel", "Dani"])).toEqual([
++  it("el pagador recibe uno y el resto va por orden alfabético, sin mayúsculas ni tildes", () => {
++    expect(repartirIgual(1003, ["Bea", "carlos", "Ángel", "Dani"], "carlos")).toEqual([
+       { miembro: "Ángel", centimos: 251 },
+       { miembro: "Bea", centimos: 251 },
+-      { miembro: "carlos", centimos: 250 },
++      { miembro: "carlos", centimos: 251 },
+       { miembro: "Dani", centimos: 250 },
+     ]);
+   });
+ 
+-  it("un céntimo entre tres va entero al primero", () => {
+-    expect(repartirIgual(1, ["Bea", "Ana", "Carlos"]).map((p) => p.centimos)).toEqual([1, 0, 0]);
++  it("el pagador no recibe dos céntimos aunque sobren dos", () => {
++    expect(repartirIgual(1002, ["Bea", "carlos", "Ángel", "Dani"], "Dani")).toEqual([
++      { miembro: "Ángel", centimos: 251 },
++      { miembro: "Bea", centimos: 250 },
++      { miembro: "carlos", centimos: 250 },
++      { miembro: "Dani", centimos: 251 },
++    ]);
++  });
++
++  it("un céntimo entre tres va entero al pagador", () => {
++    expect(repartirIgual(1, ["Bea", "Ana", "Carlos"], "Bea").map((p) => p.centimos)).toEqual([0, 1, 0]);
++  });
++
++  it("si el pagador no participa, los sobrantes van por orden alfabético", () => {
++    expect(repartirIgual(1002, ["Bea", "carlos", "Ángel", "Dani"], "Eva")).toEqual([
++      { miembro: "Ángel", centimos: 251 },
++      { miembro: "Bea", centimos: 251 },
++      { miembro: "carlos", centimos: 250 },
++      { miembro: "Dani", centimos: 250 },
++    ]);
+   });
+ 
+-  it("las partes suman siempre el importe y nadie recibe más de un céntimo de más", () => {
++  it("las partes suman el importe, cada una es base o base + 1 y el pagador que participa recibe un sobrante", () => {
++    const nombres = ["Ana", "Bea", "Carlos", "Dani", "Eva", "Fran"];
+     for (let importe = 1; importe <= 2000; importe += 7) {
+       for (let n = 1; n <= 6; n++) {
+-        const partes = repartirIgual(importe, ["Ana", "Bea", "Carlos", "Dani", "Eva", "Fran"].slice(0, n));
+-        expect(partes.reduce((suma, p) => suma + p.centimos, 0)).toBe(importe);
+-        const valores = partes.map((p) => p.centimos);
+-        expect(Math.max(...valores) - Math.min(...valores)).toBeLessThanOrEqual(1);
++        const participantes = nombres.slice(0, n);
++        const base = Math.floor(importe / n);
++        const sobrantes = importe % n;
++        for (const pagador of [...participantes, "Gema"]) {
++          const partes = repartirIgual(importe, participantes, pagador);
++          expect(partes.reduce((suma, p) => suma + p.centimos, 0)).toBe(importe);
++          for (const parte of partes) {
++            expect([base, base + 1]).toContain(parte.centimos);
++          }
++          if (participantes.includes(pagador) && sobrantes > 0) {
++            expect(partes.find((p) => p.miembro === pagador)?.centimos).toBe(base + 1);
++          }
++        }
+       }
+     }
+   });
+ 
+-  it("con un solo participante, se lleva todo el importe", () => {
+-    expect(repartirIgual(999, ["Bea"])).toEqual([{ miembro: "Bea", centimos: 999 }]);
++  it("con un solo participante que no es el pagador, se lleva todo el importe", () => {
++    expect(repartirIgual(999, ["Bea"], "Ana")).toEqual([{ miembro: "Bea", centimos: 999 }]);
+   });
+ });
+ 

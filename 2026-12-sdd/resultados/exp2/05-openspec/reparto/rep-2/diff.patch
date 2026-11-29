@@ -1,0 +1,1047 @@
+diff --git a/ARCHITECTURE.md b/ARCHITECTURE.md
+index 52bbf17..c44da24 100644
+--- a/ARCHITECTURE.md
++++ b/ARCHITECTURE.md
+@@ -18,7 +18,7 @@ src/main.ts                  la terminal: process.argv, salida y código de sali
+ ```
+ 
+ - `src/dominio/` no importa módulos de Node ni de las otras capas. Recibe datos y devuelve un resultado o un error con su mensaje en español.
+-- `src/almacen.ts` es el único módulo que lee o escribe ficheros. Del dominio solo usa `claveDeNombre`.
++- `src/almacen.ts` es el único módulo que lee o escribe ficheros. Del dominio solo usa `claveDeNombre` y las comprobaciones de pesos de `gasto.ts` (`esPesoValido`, `problemaDeLosPesos`).
+ - `src/ordenes/` une las piezas, pero no contiene reglas de dominio. Un error del usuario no es una excepción: la orden devuelve `codigo: 1` y un mensaje claro.
+ - Todo menos `src/main.ts` se prueba sin lanzar procesos, a través de `ejecutar`.
+ 
+@@ -26,8 +26,9 @@ src/main.ts                  la terminal: process.argv, salida y código de sali
+ 
+ - La carpeta de datos es la de `CUENTAS_DIR` o, si no tiene valor, `.cuentas/` en la carpeta de trabajo. Con `pnpm cuentas`, la carpeta de trabajo es la raíz del proyecto.
+ - Cada grupo va en su propio fichero JSON, con el nombre que da `claveDeNombre`: `Piso Lavapiés` se guarda en `piso-lavapies.json`.
+-- El fichero tiene `nombre`, `miembros` y, desde el primer gasto, `gastos`: cada uno con `id`, `concepto`, `importeCentimos`, `pagador` y `participantes`. Las partes de cada participante no se guardan: se recalculan con `repartirIgual`.
+-- `leerGrupo` valida lo que lee (JSON, campos y que pagador y participantes sean miembros) y devuelve `ilegible` con el motivo en lugar de lanzar. Un fichero sin `gastos` se lee con la lista vacía. `guardarGrupo` sobrescribe el fichero de un grupo que ya existe.
++- El fichero tiene `nombre`, `miembros` y, desde el primer gasto, `gastos`: cada uno con `id`, `concepto`, `importeCentimos`, `pagador` y `participantes`. Un gasto repartido por porcentajes o por partes tiene además `reparto`: `{ "forma": "porcentajes" | "partes", "pesos": [2, 1] }`, con un peso por participante y en su mismo orden. Un gasto sin `reparto` es a partes iguales.
++- Las partes de cada participante no se guardan: se recalculan con `partesDelGasto`, que usa `repartirIgual` o `repartirPorPesos` según el reparto.
++- `leerGrupo` valida lo que lee (JSON, campos, que pagador y participantes sean miembros y que el reparto, si lo hay, corresponda a los participantes) y devuelve `ilegible` con el motivo en lugar de lanzar. Un fichero sin `gastos` se lee con la lista vacía. `guardarGrupo` sobrescribe el fichero de un grupo que ya existe.
+ - Las rutas de datos se construyen siempre con `claveDeNombre`, nunca con lo que escribe el usuario tal cual. Así ningún nombre puede apuntar fuera de la carpeta de datos.
+ - Crear un fichero de datos nunca sobrescribe otro: se escribe con el flag `wx`.
+ - Las features que añadan datos a un grupo (gastos, pagos) amplían su fichero y tienen que aceptar los ficheros creados antes, que no tienen esos campos.
+diff --git a/CONTEXT.md b/CONTEXT.md
+index 5b15a72..f95c318 100644
+--- a/CONTEXT.md
++++ b/CONTEXT.md
+@@ -26,8 +26,17 @@ Miembros entre los que se reparte un gasto. El pagador puede estar entre ellos o
+ ### Parte
+ Lo que le toca pagar a cada participante de un gasto.
+ 
++### Reparto
++Cómo se divide el importe de un gasto entre sus participantes: a partes iguales, por porcentajes o por partes.
++
++### Porcentaje
++En un reparto por porcentajes, el tanto por ciento del importe que le toca a un participante. Entero y mayor que cero; los de un gasto suman 100.
++
++### Número de partes
++En un reparto por partes, cuántas partes del importe le tocan a un participante. Con Ana=2 y Bea=1, Ana paga el doble que Bea. No confundir con **Parte**, que es un importe. En el código, los porcentajes y los números de partes se llaman `pesos`.
++
+ ### Céntimos sobrantes
+-Céntimos que quedan cuando un importe no se puede dividir exacto entre los participantes.
++Céntimos que quedan cuando un importe no se puede dividir exacto entre los participantes. Van de uno en uno a quien tiene mayor resto y, si empatan, por orden alfabético.
+ 
+ ### Saldo
+ Lo que un miembro ha puesto menos lo que le toca. Positivo si le deben y negativo si debe.
+diff --git a/docs/domain-model.md b/docs/domain-model.md
+index 64ef728..335b563 100644
+--- a/docs/domain-model.md
++++ b/docs/domain-model.md
+@@ -4,7 +4,7 @@
+ 
+ - **Grupo**: un nombre y sus miembros. Contiene los gastos y los pagos.
+ - **Miembro**: un nombre dentro del grupo. No tiene más datos.
+-- **Gasto**: concepto, importe, pagador y participantes.
++- **Gasto**: concepto, importe, pagador, participantes y su reparto: a partes iguales, por porcentajes o por partes.
+ - **Pago**: un importe que un miembro le da a otro.
+ - **Saldo**: se calcula a partir de los gastos y los pagos del grupo. No se guarda.
+ - **Liquidación**: se calcula a partir de los saldos. No se guarda.
+@@ -21,16 +21,19 @@
+ 1. Los importes van en euros con dos decimales. Por dentro se guardan en céntimos, como números enteros: 12,50 € son 1250 céntimos. Nunca se calcula con decimales.
+ 2. Un importe tiene que ser mayor que cero. Vale para gastos y para pagos.
+ 3. Un grupo tiene al menos 2 miembros y cada nombre aparece una sola vez. Dos nombres son el mismo si solo cambian las mayúsculas, las tildes, los espacios o los signos: "Ana" y "ana", "Ángel" y "Angel". Cada nombre se guarda como se escribió, sin espacios de sobra, y tiene que tener al menos una letra o un número.
+-4. Un gasto se reparte a partes iguales entre sus participantes. Si sobran céntimos, se reparten de uno en uno entre los participantes por orden alfabético. Ejemplo: 10,00 € entre Ana, Bea y Carlos son 3,34 € para Ana y 3,33 € para Bea y para Carlos.
++4. Un gasto se reparte a partes iguales entre sus participantes, salvo que se indiquen porcentajes (regla 14) o partes (regla 15). Si sobran céntimos, se reparten de uno en uno entre los participantes por orden alfabético. Ejemplo: 10,00 € entre Ana, Bea y Carlos son 3,34 € para Ana y 3,33 € para Bea y para Carlos.
+ 5. Las partes de un gasto suman exactamente su importe.
+-6. Si no se indican participantes, el gasto se reparte entre todos los miembros del grupo.
++6. Si no se indican participantes, porcentajes ni partes, el gasto se reparte entre todos los miembros del grupo. Solo se puede indicar una de las tres cosas.
+ 7. El pagador y los participantes de un gasto son miembros del grupo. Un pago va de un miembro a otro miembro distinto del mismo grupo.
+ 8. El saldo de un miembro es lo que ha pagado en gastos, menos sus partes, más lo que ha pagado a otros miembros, menos lo que ha recibido de ellos. Positivo: le deben. Negativo: debe.
+ 9. Los saldos de un grupo siempre suman cero.
+ 10. La liquidación es la lista con el menor número de pagos propuestos que deja todos los saldos a cero. Calcularla no cambia nada: los pagos solo cuentan cuando se registran.
+ 11. Dos grupos no pueden tener el mismo nombre, comparado igual que los nombres de los miembros.
+ 12. Cada gasto tiene un identificador entero dentro de su grupo: el mayor que ya existe más uno. No cambia y no se reutiliza.
+-13. El orden alfabético de la regla 4 no distingue mayúsculas ni tildes: "Ángel" va antes que "Bea" y "carlos" después.
++13. El orden alfabético de las reglas 4 y 16 no distingue mayúsculas ni tildes: "Ángel" va antes que "Bea" y "carlos" después.
++14. Un gasto se puede repartir por porcentajes: cada participante tiene un porcentaje entero mayor que cero y entre todos suman exactamente 100. Los participantes son los que tienen porcentaje.
++15. Un gasto se puede repartir por partes: cada participante tiene un número de partes entero mayor que cero y le toca el importe en proporción. Con Ana=2 y Bea=1, Ana paga el doble que Bea. Los participantes son los que tienen número de partes.
++16. Con porcentajes o partes, cada participante recibe primero su parte en céntimos redondeada hacia abajo. Cada céntimo que sobra va, de uno en uno, al participante con mayor resto, el que más ha perdido al redondear. Si los restos empatan, por orden alfabético. Ejemplo: 1,00 € con Ana=1 y Bea=2 son 0,33 € para Ana y 0,67 € para Bea. Con partes iguales todos los restos empatan y el resultado es el de la regla 4.
+ 
+ ## States and Lifecycles
+ 
+@@ -43,11 +46,15 @@
+ 
+ - Cena de 10,00 € que paga Ana entre Ana, Bea y Carlos: las partes son 3,34 € (Ana), 3,33 € (Bea) y 3,33 € (Carlos). Saldos: Ana +6,66 €, Bea -3,33 € y Carlos -3,33 €. Suman cero.
+ - Taxi de 20,00 € que paga Bea solo entre Bea y Carlos: Ana no participa y su saldo no cambia.
++- Cena de 30,00 € que paga Carlos con partes Ana=2 y Bea=1: Ana 20,00 € y Bea 10,00 €. Carlos no participa.
++- Compra de 10,00 € con porcentajes Ana=50, Bea=30 y Carlos=20: Ana 5,00 €, Bea 3,00 € y Carlos 2,00 €.
+ - Liquidar y pagar: si se registran todos los pagos que propone la liquidación, todos los saldos quedan a cero y una liquidación nueva sale vacía.
+ 
+ ## Edge Cases
+ 
+-- Importe que no se divide exacto: siempre sobran menos céntimos que participantes, así que nadie recibe más de un céntimo de más.
++- Importe que no se divide exacto: siempre sobran menos céntimos que participantes, así que nadie recibe más de un céntimo de más. Vale también con porcentajes y partes.
++- Mayor resto frente a orden alfabético: 10,01 € con Carlos=50, Bea=25 y Ana=25 son 2,50 € para Ana y para Bea y 5,01 € para Carlos, porque Carlos tiene el mayor resto. Con Ana=50 y Bea=50 los restos empatan: 5,01 € para Ana y 5,00 € para Bea.
++- Porcentajes que no suman 100, o porcentajes y números de partes que no son enteros mayores que cero: el gasto no se anota.
+ - El pagador no está entre los participantes: paga, pero no le toca parte. Por ejemplo, invita a los demás.
+ - Gasto con un solo participante: ese participante tiene todo el importe. Si es el propio pagador, ningún saldo cambia.
+ - Grupo sin gastos ni pagos: todos los saldos son cero y la liquidación está vacía.
+diff --git a/openspec/changes/reparto-desigual/.openspec.yaml b/openspec/changes/reparto-desigual/.openspec.yaml
+new file mode 100644
+index 0000000..9927337
+--- /dev/null
++++ b/openspec/changes/reparto-desigual/.openspec.yaml
+@@ -0,0 +1,2 @@
++schema: spec-driven
++created: 2026-11-29
+diff --git a/openspec/changes/reparto-desigual/design.md b/openspec/changes/reparto-desigual/design.md
+new file mode 100644
+index 0000000..8152228
+--- /dev/null
++++ b/openspec/changes/reparto-desigual/design.md
+@@ -0,0 +1,68 @@
++# Design
++
++## Context
++
++- `src/dominio/gasto.ts` tiene `repartirIgual(importeCentimos, participantes)`, que ordena por `compararNombres`, da a cada uno el cociente entero y reparte los sobrantes de uno en uno. `anotarGasto` valida y resuelve nombres con `resolverParticipantes` y `buscarMiembro`.
++- Las partes no se guardan: `gasto-anotar.ts` las recalcula con `repartirIgual` para el mensaje, y las features futuras de saldos harán lo mismo (ARCHITECTURE.md, "Datos"). Por eso el gasto tiene que guardar cómo se reparte, no solo quién participa.
++- `leerArgumentos` ya rechaza opciones desconocidas y repetidas; `--participantes` se parte con `split(",")` en la orden y se resuelve en el dominio.
++- `validarGrupo`/`problemaDelGasto` en `src/almacen.ts` validan cada gasto leído y devuelven `ilegible` con motivo.
++- Conflicto de términos: en `CONTEXT.md`, **Parte** es el importe que le toca a un participante, mientras que en `--partes Ana=2` "partes" son unidades de proporción. La opción la fija el encargo; en documentos y mensajes se dirá "número de partes" para el valor y se reserva "parte" para el importe.
++
++## Goals / Non-Goals
++
++**Goals:**
++- Un único cálculo de reparto ponderado, en céntimos enteros, del que el reparto a partes iguales es el caso de pesos iguales.
++- Formato de fichero compatible hacia atrás: un gasto sin reparto guardado es un gasto a partes iguales.
++- Validaciones en funciones puras del dominio, con mensajes en español.
++
++**Non-Goals:**
++- Porcentajes con decimales (33,33 %) o importes fijos por participante (`Ana=12,50`).
++- Combinar `--participantes` con porcentajes o partes, o editar el reparto de un gasto ya anotado.
++- Mostrar en la confirmación los porcentajes o números de partes: solo los importes, como hoy.
++- Saldos y liquidación: no existen aún; solo tendrán que usar la función que da las partes de un gasto.
++
++## Decisions
++
++### 1. Reparto ponderado por el método del mayor resto
++`repartirPorPesos(importeCentimos, participantes, pesos)` da a cada participante el cociente `floor(importe × peso / sumaDePesos)` y su resto `(importe × peso) mod sumaDePesos`. Como todos los restos tienen el mismo denominador, se comparan como enteros, sin decimales. Los céntimos sobrantes van de uno en uno a los participantes ordenados por resto de mayor a menor y, si empatan, por `compararNombres`. Las partes se devuelven por orden alfabético, como hoy. Cada cociente pierde menos de un céntimo, así que sobran menos céntimos que participantes y nadie recibe más de uno de más.
++
++`repartirIgual` pasa a ser `repartirPorPesos` con todos los pesos a 1: todos los restos empatan, así que decide el orden alfabético y el resultado es el de la regla 4 (sus tests siguen pasando).
++
++- *Alternativa descartada*: sobrantes solo por orden alfabético, como la regla 4. Con pesos muy distintos daría el céntimo a quien menos ha perdido al redondear (1,00 € con Ana=1, Bea=2 daría 0,34 € a Ana y 0,66 € a Bea).
++
++### 2. Aritmética con `BigInt` en el producto
++`importe × peso` puede pasar de `Number.MAX_SAFE_INTEGER` (importes enormes o números de partes grandes). El producto y la división se hacen con `BigInt` y el cociente, que nunca supera el importe, vuelve a `number`. Los pesos se aceptan solo si son enteros seguros (`Number.isSafeInteger`) mayores que cero. Sin dependencias nuevas.
++
++### 3. Formato guardado: campo opcional `reparto`
++Cada gasto puede tener `"reparto": { "forma": "porcentajes" | "partes", "pesos": [50, 30, 20] }`, con `pesos` en el mismo orden que `participantes`. Sin `reparto`, el gasto es a partes iguales; los gastos a partes iguales nuevos tampoco lo escriben, así su JSON no cambia respecto a hoy.
++
++- `forma` se guarda aunque el cálculo solo use los pesos: dice cómo se anotó y permite volver a validar (porcentajes suman 100) al leer.
++- *Alternativa*: un objeto `{ "Ana": 2, "Bea": 1 }`. Más legible, pero duplica los nombres de `participantes` y obliga a validar que coincidan ambas listas. La lista paralela es más simple de validar (misma longitud, enteros positivos).
++- *Alternativa*: guardar las partes en céntimos. Contradice ARCHITECTURE.md ("las partes no se guardan, se recalculan").
++
++En el tipo `Gasto` se añade `reparto?: Reparto`. Una función pura `partesDelGasto(gasto)` devuelve las partes según haya o no reparto; la orden la usa para el mensaje y la usarán los saldos.
++
++### 4. Dónde se parsea cada cosa
++- **Orden** (`gasto-anotar.ts`): añade `porcentajes` y `partes` a las opciones permitidas; si hay más de una de `participantes`/`porcentajes`/`partes`, falla con uso (antes de leer el grupo). Parte el texto por comas y cada entrada por el primer `=` en `{ nombre, valor }`; una entrada sin `=` es error (`"Bea" tiene que escribirse como Nombre=valor en --partes.`), sin uso, como los demás errores de datos.
++- **Dominio** (`anotarGasto`): `DatosDelGasto` gana `reparto?: { forma, entradas: { nombre, valor }[] }`. Resuelve cada nombre con la misma lógica que `resolverParticipantes` (vacío, no miembro, repetido: mismos mensajes), valida cada valor como entero positivo con un mensaje por forma (`El porcentaje de Ana tiene que ser un número entero mayor que cero: "33,5".` / `El número de partes de Bea ...`) y, para porcentajes, que sumen 100 (`Los porcentajes suman 90 % y tienen que sumar 100 %.`). El valor admite espacios alrededor y solo dígitos.
++- *Alternativa*: parsear `Nombre=valor` en el dominio a partir del texto entero. Se descarta para seguir el patrón actual: la orden trocea texto, el dominio valida significado.
++
++### 5. Validación al leer
++`problemaDelGasto` acepta `reparto` ausente; si está, exige `forma` válida, `pesos` lista de enteros seguros > 0 con la misma longitud que `participantes` y, con `porcentajes`, suma 100. Si no, `ilegible` con un motivo como `el reparto del gasto 3 no corresponde a sus participantes`. Para no duplicar reglas, el almacén puede reutilizar una función pura de validación de pesos del dominio (el almacén ya importa de `dominio/`; ARCHITECTURE.md dice que solo usa `claveDeNombre`, así que se actualiza esa frase).
++
++### 6. Documentación
++- `docs/domain-model.md`: la regla 4 pasa a "a partes iguales salvo que se indiquen porcentajes o partes"; reglas nuevas para porcentajes (enteros > 0 que suman 100), partes (enteros > 0) y el reparto ponderado con sobrantes por mayor resto y desempate alfabético; escenarios y casos límite nuevos (Ana=2, Bea=1; 1,00 € con Ana=1, Bea=2).
++- `CONTEXT.md`: términos **Reparto** (cómo se divide un gasto: a partes iguales, por porcentajes o por partes), **Porcentaje** y **Número de partes**, con la nota de no confundir este último con **Parte**.
++- `ARCHITECTURE.md`: campo `reparto` en el fichero y `partesDelGasto` en lugar de `repartirIgual` en la sección de datos.
++- `src/cli.ts`: descripción "anota un gasto repartido a partes iguales, por porcentajes o por partes" y `USO_GASTO_ANOTAR` con `[--participantes Ana,Bea | --porcentajes Ana=60,Bea=40 | --partes Ana=2,Bea=1]`.
++
++## Risks / Trade-offs
++
++- [Dos reglas de desempate (resto y nombre) en lugar de una] → Se documentan juntas en una sola regla de `docs/domain-model.md` y se prueban con un caso de mayor resto y otro de empate.
++- [La lista `pesos` paralela a `participantes` puede desalinearse si se edita el fichero a mano] → `leerGrupo` comprueba longitud y valores y devuelve `ilegible`.
++- [Porcentajes solo enteros: 33/33/34 en lugar de un tercio exacto] → Para tercios se usa `--partes Ana=1,Bea=1,Carlos=1` o el reparto a partes iguales. Ampliable más adelante sin romper el formato (sería otro valor de `forma`).
++- [Reutilizar la palabra "partes" para dos cosas] → Glosario y mensajes dicen "número de partes"; los identificadores usan `pesos` para el valor y `Parte` para el importe.
++
++## Migration Plan
++
++No hay migración: los ficheros existentes no tienen `reparto` y se leen como hasta ahora. Volver atrás solo afecta a los gastos anotados con reparto desigual, que una versión anterior leería ignorando `reparto` (repartiéndolos a partes iguales); no hay datos en producción que lo hagan relevante.
+diff --git a/openspec/changes/reparto-desigual/proposal.md b/openspec/changes/reparto-desigual/proposal.md
+new file mode 100644
+index 0000000..66ec05f
+--- /dev/null
++++ b/openspec/changes/reparto-desigual/proposal.md
+@@ -0,0 +1,34 @@
++# Proposal
++
++## Why
++
++Hoy `gasto anotar` solo reparte a partes iguales (regla 4), pero muchos gastos de un grupo no se reparten así: una habitación más grande, alguien que come el doble o una compra donde cada uno se lleva una proporción distinta. Sin reparto desigual, el grupo tiene que partir el gasto a mano en varios gastos o aceptar saldos que no son los reales.
++
++## What Changes
++
++- `gasto anotar` acepta `--porcentajes Ana=50,Bea=30,Carlos=20`: reparte el importe según el porcentaje de cada participante. Los porcentajes son enteros mayores que cero y suman 100.
++- `gasto anotar` acepta `--partes Ana=2,Bea=1`: reparte el importe en proporción al número de partes de cada participante (Ana paga el doble que Bea). El número de partes es un entero mayor que cero.
++- En los dos casos, los participantes son exactamente los miembros que aparecen en la lista. Los nombres se resuelven como los de `--participantes` (mayúsculas, tildes, espacios) y no pueden repetirse.
++- `--participantes`, `--porcentajes` y `--partes` son excluyentes: si aparecen dos a la vez, la orden falla sin guardar nada.
++- Con porcentajes o partes, cada participante recibe su parte redondeada hacia abajo y cada céntimo que sobra va a quien tiene mayor resto (quien más ha perdido al redondear); solo si empatan, por orden alfabético, como en la regla 4. Las partes siguen sumando exactamente el importe (regla 5).
++- El mensaje de confirmación muestra las partes con el mismo formato y orden que el reparto a partes iguales.
++- El fichero del grupo guarda, en los gastos repartidos de forma desigual, cómo se repartieron. Los gastos guardados antes, sin ese dato, se siguen leyendo como repartidos a partes iguales.
++- La ayuda y el uso de `gasto anotar` muestran las opciones nuevas.
++
++## Capabilities
++
++### New Capabilities
++- `reparto-de-gastos`: cómo se calculan las partes de un gasto al anotarlo con `gasto anotar` — a partes iguales, por porcentajes o por partes — y cómo se valida y confirma ese reparto.
++
++### Modified Capabilities
++
++_Ninguna: `openspec/specs/` está vacío; el comportamiento actual de `gasto anotar` solo está descrito en `docs/domain-model.md` y en los tests._
++
++## Impact
++
++- `src/dominio/gasto.ts`: reparto ponderado en céntimos enteros junto a `repartirIgual`, validación de porcentajes y partes, y el reparto en el tipo `Gasto`.
++- `src/ordenes/gasto-anotar.ts`: opciones nuevas, exclusión mutua y mensaje de confirmación con las partes del reparto elegido.
++- `src/almacen.ts`: validar el campo nuevo del gasto y aceptar los ficheros que no lo tienen.
++- `src/cli.ts`: descripción de la orden en la ayuda.
++- `docs/domain-model.md`, `CONTEXT.md` y `ARCHITECTURE.md`: reglas y términos nuevos (reparto por porcentajes y por partes) y formato del fichero.
++- Tests nuevos en `tests/gasto.test.ts` y `tests/gasto-anotar.test.ts`. Sin dependencias nuevas.
+diff --git a/openspec/changes/reparto-desigual/specs/reparto-de-gastos/spec.md b/openspec/changes/reparto-desigual/specs/reparto-de-gastos/spec.md
+new file mode 100644
+index 0000000..acee924
+--- /dev/null
++++ b/openspec/changes/reparto-desigual/specs/reparto-de-gastos/spec.md
+@@ -0,0 +1,128 @@
++# Spec Delta
++
++## Purpose
++
++Define cómo se reparte el importe de un gasto entre sus participantes al anotarlo con `gasto anotar`: a partes iguales, por porcentajes o por partes, siempre en céntimos enteros y con partes que suman exactamente el importe.
++
++## ADDED Requirements
++
++### Requirement: Reparto por porcentajes
++`gasto anotar` SHALL aceptar `--porcentajes` con una lista `Nombre=porcentaje` separada por comas. Los participantes del gasto MUST ser exactamente los miembros de la lista, y la parte de cada uno MUST ser su porcentaje del importe, redondeada a céntimos según la regla de céntimos sobrantes.
++
++#### Scenario: Porcentajes exactos
++- **GIVEN** el grupo "Piso Lavapiés" con los miembros Ana, Bea y Carlos
++- **WHEN** se ejecuta `gasto anotar "Piso Lavapiés" "Compra" --importe 10,00 --pagador Ana --porcentajes Ana=50,Bea=30,Carlos=20`
++- **THEN** la orden termina con código 0 y muestra `Gasto 1 anotado en "Piso Lavapiés": "Compra", 10,00 €, pagado por Ana. Partes: Ana 5,00 €, Bea 3,00 € y Carlos 2,00 €.`
++
++#### Scenario: Solo participan los miembros de la lista
++- **GIVEN** el grupo "Piso Lavapiés" con los miembros Ana, Bea y Carlos
++- **WHEN** se anota un gasto de 20,00 € pagado por Carlos con `--porcentajes Ana=75,Bea=25`
++- **THEN** las partes son Ana 15,00 € y Bea 5,00 €, y Carlos no tiene parte en el gasto
++
++#### Scenario: Un único participante con el 100 %
++- **WHEN** se anota un gasto de 12,00 € con `--porcentajes Bea=100`
++- **THEN** la única parte es Bea 12,00 €
++
++### Requirement: Los porcentajes son enteros que suman 100
++Cada porcentaje MUST ser un número entero mayor que cero y la suma de todos MUST ser exactamente 100. Si no se cumple, la orden SHALL terminar con código 1, un mensaje que explica el problema y sin guardar nada.
++
++#### Scenario: Porcentajes que no suman 100
++- **WHEN** se anota un gasto con `--porcentajes Ana=50,Bea=40`
++- **THEN** la orden termina con código 1, muestra `Los porcentajes suman 90 % y tienen que sumar 100 %.` y el fichero del grupo no cambia
++
++#### Scenario: Porcentaje no entero, cero o negativo
++- **WHEN** se anota un gasto con `--porcentajes Ana=50,Bea=0,Carlos=50`, con `Ana=33,5,...` o con `Ana=abc,...`
++- **THEN** la orden termina con código 1, el mensaje dice que el porcentaje de ese miembro tiene que ser un número entero mayor que cero y el fichero del grupo no cambia
++
++### Requirement: Reparto por partes
++`gasto anotar` SHALL aceptar `--partes` con una lista `Nombre=número de partes` separada por comas. Los participantes MUST ser exactamente los miembros de la lista y la parte de cada uno MUST ser proporcional a su número de partes, redondeada a céntimos según la regla de céntimos sobrantes.
++
++#### Scenario: Ana paga el doble que Bea
++- **GIVEN** el grupo "Piso Lavapiés" con los miembros Ana, Bea y Carlos
++- **WHEN** se ejecuta `gasto anotar "Piso Lavapiés" "Cena" --importe 30,00 --pagador Carlos --partes Ana=2,Bea=1`
++- **THEN** la orden termina con código 0 y muestra `Gasto 1 anotado en "Piso Lavapiés": "Cena", 30,00 €, pagado por Carlos. Partes: Ana 20,00 € y Bea 10,00 €.`
++
++#### Scenario: Partes que no dan céntimos exactos
++- **WHEN** se anota un gasto de 10,00 € con `--partes Ana=2,Bea=1`
++- **THEN** las partes son Ana 6,67 € y Bea 3,33 €, que suman 10,00 €
++
++### Requirement: El número de partes es un entero positivo
++Cada número de partes MUST ser un número entero mayor que cero. Si no lo es, la orden SHALL terminar con código 1, un mensaje que explica el problema y sin guardar nada.
++
++#### Scenario: Número de partes no válido
++- **WHEN** se anota un gasto con `--partes Ana=2,Bea=0`, con `Bea=1,5` o con `Bea=uno`
++- **THEN** la orden termina con código 1, el mensaje dice que el número de partes de Bea tiene que ser un número entero mayor que cero y el fichero del grupo no cambia
++
++### Requirement: Céntimos sobrantes en el reparto desigual
++Con porcentajes o partes, cada participante MUST recibir primero la parte en céntimos que le toca redondeada hacia abajo. Cada céntimo que sobre SHALL ir, de uno en uno, al participante con mayor resto (quien más ha perdido al redondear); solo si los restos empatan, por orden alfabético sin distinguir mayúsculas ni tildes. Las partes MUST sumar exactamente el importe.
++
++#### Scenario: El céntimo sobrante va a quien tiene mayor resto
++- **WHEN** se anota un gasto de 1,00 € con `--partes Ana=1,Bea=2`
++- **THEN** las partes son Ana 0,33 € y Bea 0,67 € (Bea pierde 0,67 céntimos al redondear y Ana 0,33)
++
++#### Scenario: El mayor resto manda sobre el orden alfabético
++- **WHEN** se anota un gasto de 10,01 € con `--porcentajes Carlos=50,Bea=25,Ana=25`
++- **THEN** las partes son Ana 2,50 €, Bea 2,50 € y Carlos 5,01 €
++
++#### Scenario: Restos empatados se deciden por orden alfabético
++- **WHEN** se anota un gasto de 10,01 € con `--porcentajes Bea=50,Ana=50`
++- **THEN** las partes son Ana 5,01 € y Bea 5,00 €
++
++#### Scenario: Nadie recibe más de un céntimo de más
++- **WHEN** se anota cualquier gasto por porcentajes o por partes
++- **THEN** las partes suman el importe y ninguna supera en más de un céntimo a su proporción exacta del importe
++
++### Requirement: Nombres en la lista de reparto
++Los nombres de `--porcentajes` y `--partes` SHALL resolverse a los miembros del grupo igual que los de `--participantes`: sin distinguir mayúsculas, tildes, espacios de sobra ni signos, y guardándose como están en el grupo. Un nombre que no es miembro, un nombre repetido, un nombre vacío o una entrada sin `=` MUST hacer fallar la orden con código 1 sin guardar nada.
++
++#### Scenario: Nombres escritos de otra forma
++- **GIVEN** el grupo "Piso Lavapiés" con los miembros Ana, Bea y Carlos
++- **WHEN** se anota un gasto de 30,00 € con `--partes " ana = 2 , BEA=1"`
++- **THEN** las partes son Ana 20,00 € y Bea 10,00 €, con los nombres tal como están en el grupo
++
++#### Scenario: Nombre que no es miembro
++- **WHEN** se anota un gasto en "Piso Lavapiés" con `--porcentajes Ana=50,Dani=50`
++- **THEN** la orden termina con código 1 y muestra `"Dani" no es miembro del grupo "Piso Lavapiés".`
++
++#### Scenario: Nombre repetido
++- **WHEN** se anota un gasto con `--partes Ana=1,ana=2`
++- **THEN** la orden termina con código 1 y muestra `Ana aparece más de una vez entre los participantes.`
++
++#### Scenario: Entrada sin valor
++- **WHEN** se anota un gasto con `--partes Ana=2,Bea`
++- **THEN** la orden termina con código 1 y el mensaje dice que `Bea` tiene que escribirse como `Nombre=valor`
++
++### Requirement: Una sola forma de elegir participantes
++`--participantes`, `--porcentajes` y `--partes` MUST ser excluyentes. Si se indican dos o más a la vez, la orden SHALL terminar con código 1, un mensaje que lo dice seguido del uso de la orden, y sin guardar nada. Sin ninguna de las tres, el gasto se reparte a partes iguales entre todos los miembros, como hasta ahora.
++
++#### Scenario: Porcentajes y partes a la vez
++- **WHEN** se anota un gasto con `--porcentajes Ana=50,Bea=50 --partes Ana=1,Bea=1`
++- **THEN** la orden termina con código 1, muestra `Usa solo una de las opciones --participantes, --porcentajes y --partes.` y a continuación el uso de `gasto anotar`
++
++#### Scenario: Sin opciones de reparto
++- **WHEN** se anota un gasto de 10,00 € en un grupo con Ana, Bea y Carlos sin `--participantes`, `--porcentajes` ni `--partes`
++- **THEN** las partes son Ana 3,34 €, Bea 3,33 € y Carlos 3,33 €
++
++### Requirement: Confirmación del reparto
++El mensaje de confirmación de un gasto repartido por porcentajes o por partes SHALL tener el mismo formato que el del reparto a partes iguales: las partes de cada participante en euros, por orden alfabético, enumeradas con comas y "y".
++
++#### Scenario: Orden alfabético en la confirmación
++- **WHEN** se anota un gasto con `--partes Carlos=1,Ana=1,Bea=2` y un importe de 40,00 €
++- **THEN** el mensaje termina en `Partes: Ana 10,00 €, Bea 20,00 € y Carlos 10,00 €.`
++
++### Requirement: El gasto guardado conserva su reparto
++El gasto anotado por porcentajes o por partes SHALL guardarse en el fichero del grupo con lo necesario para recalcular las mismas partes. Los gastos guardados sin ese dato, incluidos los de ficheros creados antes de este cambio, MUST seguir leyéndose como repartidos a partes iguales entre sus participantes.
++
++#### Scenario: Recalcular las partes de un gasto guardado
++- **WHEN** se anota un gasto con `--partes Ana=2,Bea=1` y después se lee el grupo
++- **THEN** el grupo se lee sin errores y las partes que se recalculan del gasto guardado son las mismas que mostró la confirmación
++
++#### Scenario: Fichero anterior sin reparto
++- **GIVEN** un fichero de grupo con gastos que solo tienen `id`, `concepto`, `importeCentimos`, `pagador` y `participantes`
++- **WHEN** se anota un gasto nuevo en ese grupo
++- **THEN** la orden termina con código 0 y los gastos anteriores se conservan sin cambios
++
++#### Scenario: Reparto guardado incoherente
++- **GIVEN** un fichero de grupo con un gasto cuyo reparto guardado no corresponde a sus participantes o tiene valores no válidos
++- **WHEN** se anota un gasto en ese grupo
++- **THEN** la orden termina con código 1 y dice que el grupo no se puede leer, con el motivo
+diff --git a/openspec/changes/reparto-desigual/tasks.md b/openspec/changes/reparto-desigual/tasks.md
+new file mode 100644
+index 0000000..b49a8a3
+--- /dev/null
++++ b/openspec/changes/reparto-desigual/tasks.md
+@@ -0,0 +1,25 @@
++# Tasks
++
++## 1. Reparto ponderado en el dominio
++
++- [x] 1.1 Añadir `repartirPorPesos(importeCentimos, participantes, pesos)` en `src/dominio/gasto.ts` (cociente y resto enteros con `BigInt`, sobrantes de uno en uno por mayor resto y, si empatan, por `compararNombres`; partes devueltas por orden alfabético) y reescribir `repartirIgual` sobre ella; verificar con tests en `tests/gasto.test.ts`: 10,00 € con pesos 2/1 da Ana 6,67 € y Bea 3,33 €, 1,00 € con Ana=1, Bea=2 da Ana 0,33 € y Bea 0,67 €, 10,01 € con Carlos=50, Bea=25, Ana=25 da Carlos 5,01 €, 10,01 € con 50/50 da Ana 5,01 € (empate), las partes suman el importe y nadie recibe más de un céntimo sobre su proporción, y un importe cercano a `MAX_SAFE_INTEGER` con pesos grandes no pierde céntimos. Los tests actuales de `repartirIgual` siguen pasando.
++- [x] 1.2 Añadir el tipo `Reparto` (`forma: "porcentajes" | "partes"`, `pesos: number[]`), el campo opcional `reparto` en `Gasto` y `partesDelGasto(gasto)`; verificar con tests que un gasto sin `reparto` da las mismas partes que `repartirIgual` y uno con `reparto` las de `repartirPorPesos`.
++- [x] 1.3 Añadir en el dominio una función pura que valide unos pesos para una forma (enteros seguros > 0; con porcentajes, suma 100) y devuelva el mensaje de error; verificar con tests los mensajes `El porcentaje de Ana tiene que ser un número entero mayor que cero: "33,5".`, `El número de partes de Bea tiene que ser un número entero mayor que cero: "0".` y `Los porcentajes suman 90 % y tienen que sumar 100 %.`
++- [x] 1.4 Ampliar `DatosDelGasto` con `reparto?: { forma, entradas: { nombre, valor }[] }` y hacer que `anotarGasto` resuelva los nombres (mismos mensajes que con participantes: vacío, no miembro, repetido), valide los valores y guarde `participantes` y `reparto.pesos` en el orden de la lista; verificar con tests en `tests/gasto.test.ts` (nombres escritos con otras mayúsculas o espacios, `Dani` no miembro, `Ana`/`ana` repetido, grupo recibido sin cambios, sin `reparto` no se escribe el campo).
++- [x] 1.5 Actualizar `docs/domain-model.md` (regla 4, reglas nuevas de porcentajes, número de partes y reparto ponderado, escenario "Ana paga el doble que Bea" y caso del mayor resto con su desempate alfabético) y `CONTEXT.md` (Reparto, Porcentaje, Número de partes y la nota frente a Parte); verificar que cada regla nueva tiene al menos un test de las tareas 1.1–1.4 y que `pnpm typecheck` y `pnpm test` pasan.
++
++## 2. Guardar y leer el reparto
++
++- [x] 2.1 Ampliar `problemaDelGasto` en `src/almacen.ts` para aceptar `reparto` ausente y, si está, exigir `forma` válida y `pesos` válidos de la misma longitud que `participantes` (reutilizando la validación de la tarea 1.3), devolviendo `ilegible` con motivo; verificar con tests a través de `ejecutar` que un fichero con un reparto incoherente hace fallar `gasto anotar` con `no se puede leer` y el motivo, y que un fichero antiguo sin `reparto` se amplía sin cambiar sus gastos.
++- [x] 2.2 Actualizar la sección "Datos" de `ARCHITECTURE.md` (campo `reparto`, `partesDelGasto`, qué importa el almacén del dominio); verificar que describe el JSON que escribe la tarea 3.2.
++
++## 3. Opciones de `gasto anotar`
++
++- [x] 3.1 Añadir `porcentajes` y `partes` a las opciones de `gasto-anotar.ts` y rechazar con uso cualquier combinación de dos o más de `--participantes`, `--porcentajes` y `--partes` (`Usa solo una de las opciones --participantes, --porcentajes y --partes.`), sin leer ni tocar el grupo; verificar con tests en `tests/gasto-anotar.test.ts` que el fichero no cambia y la salida incluye `Uso: pnpm cuentas gasto anotar`.
++- [x] 3.2 Trocear `--porcentajes`/`--partes` en entradas `Nombre=valor` (por comas y el primer `=`, con error `"Bea" tiene que escribirse como Nombre=valor en --partes.` si falta), pasar el reparto a `anotarGasto` y redactar la confirmación con `partesDelGasto`; verificar con tests a través de `ejecutar` todos los escenarios de `specs/reparto-de-gastos/spec.md`: mensajes exactos de 50/30/20 y de Ana=2,Bea=1 con 30,00 €, solo participan los de la lista, `Bea=100`, orden alfabético en la confirmación, errores sin guardar nada y JSON guardado con `reparto`.
++- [x] 3.3 Actualizar `USO_GASTO_ANOTAR` y la descripción de la orden en `src/cli.ts`; verificar con el test de ayuda de `tests/cli.test.ts` (ajustado si compara el texto) y con `pnpm cuentas ayuda`.
++
++## 4. Verificación final
++
++- [x] 4.1 Ejecutar `pnpm typecheck` y `pnpm test` sin errores.
++- [x] 4.2 Probar a mano con `CUENTAS_DIR` en una carpeta temporal: crear un grupo con Ana, Bea y Carlos, anotar un gasto con `--porcentajes Ana=50,Bea=30,Carlos=20` y otro con `--partes Ana=2,Bea=1`, y comprobar los mensajes y el JSON guardado.
+diff --git a/src/almacen.ts b/src/almacen.ts
+index cad255b..68ca59b 100644
+--- a/src/almacen.ts
++++ b/src/almacen.ts
+@@ -3,7 +3,7 @@
+ 
+ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+ import { join, resolve } from "node:path";
+-import type { Gasto, GrupoConGastos } from "./dominio/gasto.ts";
++import { esPesoValido, problemaDeLosPesos, type Gasto, type GrupoConGastos } from "./dominio/gasto.ts";
+ import { claveDeNombre, type Grupo } from "./dominio/grupo.ts";
+ 
+ export const CARPETA_POR_DEFECTO = ".cuentas";
+@@ -90,7 +90,7 @@ function validarGrupo(datos: unknown, nombreBuscado: string): GrupoConGastos | s
+ 
+ function problemaDelGasto(gasto: unknown, miembros: readonly string[], ids: Set<number>): string | undefined {
+   if (!esObjeto(gasto)) return "hay un gasto que no es un objeto";
+-  const { id, concepto, importeCentimos, pagador, participantes } = gasto;
++  const { id, concepto, importeCentimos, pagador, participantes, reparto } = gasto;
+   if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1 || ids.has(id)) {
+     return `el gasto ${JSON.stringify(id)} no tiene un id entero positivo y único`;
+   }
+@@ -108,6 +108,19 @@ function problemaDelGasto(gasto: unknown, miembros: readonly string[], ids: Set<
+   ) {
+     return `los participantes del gasto ${id} no son miembros distintos del grupo`;
+   }
++  // Sin "reparto", el gasto es a partes iguales: así son los gastos anotados antes de que existiera.
++  if (reparto !== undefined) {
++    if (
++      !esObjeto(reparto) ||
++      (reparto.forma !== "porcentajes" && reparto.forma !== "partes") ||
++      !Array.isArray(reparto.pesos) ||
++      reparto.pesos.length !== participantes.length ||
++      !reparto.pesos.every(esPesoValido) ||
++      problemaDeLosPesos(reparto.forma, reparto.pesos) !== undefined
++    ) {
++      return `el reparto del gasto ${id} no corresponde a sus participantes`;
++    }
++  }
+   return undefined;
+ }
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index 2d2bfd8..59fabcd 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -26,7 +26,7 @@ const ORDENES: readonly DefinicionDeOrden[] = [
+   {
+     palabras: ["gasto", "anotar"],
+     uso: USO_GASTO_ANOTAR,
+-    descripcion: "anota un gasto repartido a partes iguales",
++    descripcion: "anota un gasto repartido a partes iguales, por porcentajes o por partes",
+     ejecutar: gastoAnotar,
+   },
+ ];
+diff --git a/src/dominio/gasto.ts b/src/dominio/gasto.ts
+index 042af8d..d274a72 100644
+--- a/src/dominio/gasto.ts
++++ b/src/dominio/gasto.ts
+@@ -1,4 +1,4 @@
+-// Reglas del gasto (reglas 2, 4, 5, 6, 7 y 12 de docs/domain-model.md). Funciones puras.
++// Reglas del gasto (reglas 2, 4, 5, 6, 7, 12, 14, 15 y 16 de docs/domain-model.md). Funciones puras.
+ 
+ import { parsearImporte } from "./dinero.ts";
+ import { claveDeNombre, normalizarNombre, type Grupo } from "./grupo.ts";
+@@ -9,6 +9,15 @@ export interface Gasto {
+   importeCentimos: number;
+   pagador: string;
+   participantes: string[];
++  // Sin reparto, el gasto es a partes iguales. Los pesos van en el orden de los participantes.
++  reparto?: Reparto;
++}
++
++export type FormaDeReparto = "porcentajes" | "partes";
++
++export interface Reparto {
++  forma: FormaDeReparto;
++  pesos: number[];
+ }
+ 
+ export interface GrupoConGastos extends Grupo {
+@@ -25,6 +34,13 @@ export interface DatosDelGasto {
+   importe: string;
+   pagador: string;
+   participantes?: readonly string[];
++  // Porcentajes o partes tal como se escribieron. Si está, sus nombres son los participantes.
++  reparto?: RepartoEscrito;
++}
++
++export interface RepartoEscrito {
++  forma: FormaDeReparto;
++  entradas: readonly { nombre: string; valor: string }[];
+ }
+ 
+ export type Anotacion = { ok: true; grupo: GrupoConGastos; gasto: Gasto } | { ok: false; error: string };
+@@ -32,10 +48,76 @@ export type Anotacion = { ok: true; grupo: GrupoConGastos; gasto: Gasto } | { ok
+ // Reparte el importe a partes iguales. Los céntimos sobrantes van de uno en uno a los
+ // participantes por orden alfabético, sin mayúsculas ni tildes. Devuelve las partes en ese orden.
+ export function repartirIgual(importeCentimos: number, participantes: readonly string[]): Parte[] {
+-  const ordenados = [...participantes].sort((a, b) => compararNombres(a, b));
+-  const base = Math.floor(importeCentimos / ordenados.length);
+-  const sobrantes = importeCentimos % ordenados.length;
+-  return ordenados.map((miembro, i) => ({ miembro, centimos: base + (i < sobrantes ? 1 : 0) }));
++  return repartirPorPesos(importeCentimos, participantes, participantes.map(() => 1));
++}
++
++// Reparte el importe en proporción a los pesos (porcentajes o partes), en céntimos enteros.
++// Cada uno recibe su parte redondeada hacia abajo y los céntimos sobrantes van de uno en uno
++// a quien tiene mayor resto; si empatan, por orden alfabético. Devuelve las partes por orden
++// alfabético. Con pesos iguales todos los restos empatan: es el reparto a partes iguales.
++export function repartirPorPesos(
++  importeCentimos: number,
++  participantes: readonly string[],
++  pesos: readonly number[],
++): Parte[] {
++  if (participantes.length === 0 || participantes.length !== pesos.length) {
++    throw new Error("Hacen falta tantos pesos como participantes, y al menos uno.");
++  }
++  // El producto importe × peso puede pasar de Number.MAX_SAFE_INTEGER: se calcula con BigInt.
++  const importe = BigInt(importeCentimos);
++  const suma = pesos.reduce((total, peso) => total + BigInt(peso), 0n);
++  const calculos = participantes.map((miembro, i) => {
++    const producto = importe * BigInt(pesos[i] ?? 0);
++    return { miembro, centimos: Number(producto / suma), resto: producto % suma };
++  });
++  const sobrantes = importeCentimos - calculos.reduce((total, calculo) => total + calculo.centimos, 0);
++  const porResto = [...calculos].sort(
++    (a, b) => (a.resto > b.resto ? -1 : a.resto < b.resto ? 1 : compararNombres(a.miembro, b.miembro)),
++  );
++  for (const calculo of porResto.slice(0, sobrantes)) {
++    calculo.centimos += 1;
++  }
++  return calculos
++    .sort((a, b) => compararNombres(a.miembro, b.miembro))
++    .map(({ miembro, centimos }) => ({ miembro, centimos }));
++}
++
++// Las partes de un gasto guardado: según su reparto o, si no tiene, a partes iguales.
++export function partesDelGasto(gasto: Gasto): Parte[] {
++  return gasto.reparto === undefined
++    ? repartirIgual(gasto.importeCentimos, gasto.participantes)
++    : repartirPorPesos(gasto.importeCentimos, gasto.participantes, gasto.reparto.pesos);
++}
++
++// Un peso es un porcentaje o un número de partes: un entero mayor que cero (reglas 14 y 15).
++export function esPesoValido(peso: unknown): peso is number {
++  return typeof peso === "number" && Number.isSafeInteger(peso) && peso > 0;
++}
++
++// Lee el valor escrito de un porcentaje o un número de partes: solo dígitos, sin decimales.
++export function leerPeso(
++  forma: FormaDeReparto,
++  miembro: string,
++  texto: string,
++): { ok: true; peso: number } | { ok: false; error: string } {
++  const limpio = texto.trim();
++  const peso = /^\d+$/.test(limpio) ? Number(limpio) : Number.NaN;
++  if (!esPesoValido(peso)) {
++    const que = forma === "porcentajes" ? `El porcentaje de ${miembro}` : `El número de partes de ${miembro}`;
++    return fallo(`${que} tiene que ser un número entero mayor que cero: "${limpio}".`);
++  }
++  return { ok: true, peso };
++}
++
++// Lo que está mal en el conjunto de pesos de un reparto, o undefined. Los porcentajes suman 100.
++export function problemaDeLosPesos(forma: FormaDeReparto, pesos: readonly number[]): string | undefined {
++  if (forma === "porcentajes") {
++    const suma = pesos.reduce((total, peso) => total + peso, 0);
++    if (suma !== 100) {
++      return `Los porcentajes suman ${suma} % y tienen que sumar 100 %.`;
++    }
++  }
++  return undefined;
+ }
+ 
+ export function compararNombres(a: string, b: string): number {
+@@ -66,7 +148,28 @@ export function anotarGasto(grupo: GrupoConGastos, datos: DatosDelGasto): Anotac
+   }
+ 
+   let participantes: string[];
+-  if (datos.participantes === undefined) {
++  let reparto: Reparto | undefined;
++  if (datos.reparto !== undefined) {
++    const { forma, entradas } = datos.reparto;
++    const resolucion = resolverParticipantes(grupo, entradas.map((entrada) => entrada.nombre));
++    if (!resolucion.ok) {
++      return resolucion;
++    }
++    participantes = resolucion.participantes;
++    const pesos: number[] = [];
++    for (const [i, entrada] of entradas.entries()) {
++      const lectura = leerPeso(forma, participantes[i] ?? entrada.nombre, entrada.valor);
++      if (!lectura.ok) {
++        return lectura;
++      }
++      pesos.push(lectura.peso);
++    }
++    const problema = problemaDeLosPesos(forma, pesos);
++    if (problema !== undefined) {
++      return fallo(problema);
++    }
++    reparto = { forma, pesos };
++  } else if (datos.participantes === undefined) {
+     participantes = [...grupo.miembros];
+   } else {
+     const resolucion = resolverParticipantes(grupo, datos.participantes);
+@@ -78,6 +181,9 @@ export function anotarGasto(grupo: GrupoConGastos, datos: DatosDelGasto): Anotac
+ 
+   const id = grupo.gastos.reduce((mayor, gasto) => Math.max(mayor, gasto.id), 0) + 1;
+   const gasto: Gasto = { id, concepto, importeCentimos: importe.centimos, pagador, participantes };
++  if (reparto !== undefined) {
++    gasto.reparto = reparto;
++  }
+   return { ok: true, gasto, grupo: { ...grupo, gastos: [...grupo.gastos, gasto] } };
+ }
+ 
+diff --git a/src/ordenes/gasto-anotar.ts b/src/ordenes/gasto-anotar.ts
+index ea1e4b1..429ed3e 100644
+--- a/src/ordenes/gasto-anotar.ts
++++ b/src/ordenes/gasto-anotar.ts
+@@ -1,18 +1,22 @@
+-// Orden "gasto anotar": anota en un grupo un gasto repartido a partes iguales y lo guarda.
++// Orden "gasto anotar": anota en un grupo un gasto repartido a partes iguales, por porcentajes
++// o por partes, y lo guarda.
+ 
+ import { guardarGrupo, leerGrupo, type LecturaDeGrupo } from "../almacen.ts";
+ import { leerArgumentos } from "../argumentos.ts";
+ import { formatearImporte } from "../dominio/dinero.ts";
+-import { anotarGasto, repartirIgual } from "../dominio/gasto.ts";
++import { anotarGasto, partesDelGasto, type FormaDeReparto, type RepartoEscrito } from "../dominio/gasto.ts";
+ import { normalizarNombre } from "../dominio/grupo.ts";
+ import { exito, fallo, type Contexto, type Resultado } from "./orden.ts";
+ import { enumerar } from "./texto.ts";
+ 
+ export const USO_GASTO_ANOTAR =
+-  'gasto anotar "<grupo>" "<concepto>" --importe 12,50 --pagador Ana [--participantes Ana,Bea]';
++  'gasto anotar "<grupo>" "<concepto>" --importe 12,50 --pagador Ana ' +
++  "[--participantes Ana,Bea | --porcentajes Ana=60,Bea=40 | --partes Ana=2,Bea=1]";
++
++const OPCIONES_DE_REPARTO = ["participantes", "porcentajes", "partes"] as const;
+ 
+ export function gastoAnotar(args: string[], contexto: Contexto): Resultado {
+-  const lectura = leerArgumentos(args, ["importe", "pagador", "participantes"]);
++  const lectura = leerArgumentos(args, ["importe", "pagador", ...OPCIONES_DE_REPARTO]);
+   if (!lectura.ok) {
+     return falloDeUso(lectura.error);
+   }
+@@ -35,7 +39,21 @@ export function gastoAnotar(args: string[], contexto: Contexto): Resultado {
+   if (pagador === undefined) {
+     return falloDeUso("Falta quién pagó el gasto (--pagador).");
+   }
++  if (OPCIONES_DE_REPARTO.filter((opcion) => opciones.has(opcion)).length > 1) {
++    return falloDeUso("Usa solo una de las opciones --participantes, --porcentajes y --partes.");
++  }
+   const participantes = opciones.get("participantes")?.split(",");
++  let reparto: RepartoEscrito | undefined;
++  for (const forma of ["porcentajes", "partes"] as const) {
++    const texto = opciones.get(forma);
++    if (texto !== undefined) {
++      const troceo = trocearReparto(forma, texto);
++      if (!troceo.ok) {
++        return fallo(troceo.error);
++      }
++      reparto = troceo.reparto;
++    }
++  }
+ 
+   let leido: LecturaDeGrupo;
+   try {
+@@ -50,7 +68,7 @@ export function gastoAnotar(args: string[], contexto: Contexto): Resultado {
+     return fallo(`El grupo "${normalizarNombre(nombreDelGrupo)}" no se puede leer: ${leido.detalle}.`);
+   }
+ 
+-  const anotacion = anotarGasto(leido.grupo, { concepto, importe, pagador, participantes });
++  const anotacion = anotarGasto(leido.grupo, { concepto, importe, pagador, participantes, reparto });
+   if (!anotacion.ok) {
+     return fallo(anotacion.error);
+   }
+@@ -62,7 +80,7 @@ export function gastoAnotar(args: string[], contexto: Contexto): Resultado {
+     return fallo(`No se pudo guardar el gasto en ${contexto.carpetaDeDatos}: ${detalle(error)}.`);
+   }
+ 
+-  const partes = repartirIgual(gasto.importeCentimos, gasto.participantes).map(
++  const partes = partesDelGasto(gasto).map(
+     (parte) => `${parte.miembro} ${formatearImporte(parte.centimos)}`,
+   );
+   return exito(
+@@ -71,6 +89,28 @@ export function gastoAnotar(args: string[], contexto: Contexto): Resultado {
+   );
+ }
+ 
++// Separa "Ana=2,Bea=1" en entradas { nombre, valor } por las comas y el primer "=". Un trozo
++// hecho solo de dígitos sigue al valor anterior: en "Ana=33,5" la coma es la de los decimales,
++// y así el dominio puede decir que el porcentaje tiene que ser entero.
++function trocearReparto(
++  forma: FormaDeReparto,
++  texto: string,
++): { ok: true; reparto: RepartoEscrito } | { ok: false; error: string } {
++  const entradas: { nombre: string; valor: string }[] = [];
++  for (const trozo of texto.split(",")) {
++    const igual = trozo.indexOf("=");
++    const anterior = entradas[entradas.length - 1];
++    if (igual === -1 && anterior !== undefined && /^\s*\d+\s*$/.test(trozo)) {
++      anterior.valor += `,${trozo}`;
++    } else if (igual === -1 && trozo.trim() !== "") {
++      return { ok: false, error: `"${normalizarNombre(trozo)}" tiene que escribirse como Nombre=valor en --${forma}.` };
++    } else {
++      entradas.push(igual === -1 ? { nombre: "", valor: "" } : { nombre: trozo.slice(0, igual), valor: trozo.slice(igual + 1) });
++    }
++  }
++  return { ok: true, reparto: { forma, entradas } };
++}
++
+ function falloDeUso(mensaje: string): Resultado {
+   return fallo(`${mensaje}\nUso: pnpm cuentas ${USO_GASTO_ANOTAR}`);
+ }
+diff --git a/tests/cli.test.ts b/tests/cli.test.ts
+index 042033b..6199280 100644
+--- a/tests/cli.test.ts
++++ b/tests/cli.test.ts
+@@ -23,8 +23,10 @@ describe("cli", () => {
+ 
+   it("la ayuda incluye gasto anotar con su uso", () => {
+     expect(ejecutar(["ayuda"]).salida).toContain(
+-      'gasto anotar "<grupo>" "<concepto>" --importe 12,50 --pagador Ana [--participantes Ana,Bea]',
++      'gasto anotar "<grupo>" "<concepto>" --importe 12,50 --pagador Ana ' +
++        "[--participantes Ana,Bea | --porcentajes Ana=60,Bea=40 | --partes Ana=2,Bea=1]",
+     );
++    expect(ejecutar(["ayuda"]).salida).toContain("anota un gasto repartido a partes iguales, por porcentajes o por partes");
+   });
+ 
+   it("trata como desconocidas gasto y gasto borrar", () => {
+diff --git a/tests/gasto-anotar.test.ts b/tests/gasto-anotar.test.ts
+index 75793d9..0f1d691 100644
+--- a/tests/gasto-anotar.test.ts
++++ b/tests/gasto-anotar.test.ts
+@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import { afterEach, beforeEach, describe, expect, it } from "vitest";
+ import { ejecutar } from "../src/cli.ts";
++import { formatearImporte } from "../src/dominio/dinero.ts";
++import { partesDelGasto } from "../src/dominio/gasto.ts";
+ 
+ // Escenarios de anotar un gasto, a través de ejecutar y con una carpeta temporal.
+ let raiz: string;
+@@ -175,6 +177,149 @@ describe("gasto anotar", () => {
+     });
+   });
+ 
++  describe("reparto guardado incoherente", () => {
++    const gasto = { id: 3, concepto: "Pan", importeCentimos: 300, pagador: "Ana", participantes: ["Ana", "Bea"] };
++    it.each([
++      ["más pesos que participantes", { forma: "partes", pesos: [1, 2, 3] }],
++      ["forma desconocida", { forma: "importes", pesos: [1, 2] }],
++      ["peso cero", { forma: "partes", pesos: [0, 2] }],
++      ["peso con decimales", { forma: "partes", pesos: [1.5, 2] }],
++      ["porcentajes que no suman 100", { forma: "porcentajes", pesos: [50, 40] }],
++      ["reparto que no es un objeto", [1, 2]],
++    ])("%s", (_caso, reparto) => {
++      mkdirSync(datos, { recursive: true });
++      const contenido = JSON.stringify({ nombre: "Piso Lavapiés", miembros: ["Ana", "Bea"], gastos: [{ ...gasto, reparto }] });
++      writeFileSync(fichero(), contenido);
++      const r = cuentas("gasto", "anotar", "Piso Lavapiés", "Cena", "--importe", "10", "--pagador", "Ana");
++      expect(r).toEqual({
++        codigo: 1,
++        salida: 'El grupo "Piso Lavapiés" no se puede leer: el reparto del gasto 3 no corresponde a sus participantes.',
++      });
++      expect(texto()).toBe(contenido);
++    });
++  });
++
++  it("un fichero anterior, con gastos sin reparto, se amplía sin cambiarlos", () => {
++    mkdirSync(datos, { recursive: true });
++    const antiguo = { id: 1, concepto: "Pan", importeCentimos: 300, pagador: "Ana", participantes: ["Ana", "Bea"] };
++    writeFileSync(fichero(), JSON.stringify({ nombre: "Piso Lavapiés", miembros: ["Ana", "Bea", "Carlos"], gastos: [antiguo] }));
++    expect(cuentas("gasto", "anotar", "Piso Lavapiés", "Cena", "--importe", "10", "--pagador", "Bea").codigo).toBe(0);
++    expect(leer().gastos[0]).toEqual(antiguo);
++    expect(leer().gastos).toHaveLength(2);
++  });
++
++  describe("reparto por porcentajes y por partes", () => {
++    const anotar = (importe: string, ...opciones: string[]) =>
++      cuentas("gasto", "anotar", "Piso Lavapiés", "Cena", "--importe", importe, "--pagador", "Carlos", ...opciones);
++
++    it("porcentajes exactos", () => {
++      crearPiso();
++      const r = cuentas("gasto", "anotar", "Piso Lavapiés", "Compra", "--importe", "10,00", "--pagador", "Ana", "--porcentajes", "Ana=50,Bea=30,Carlos=20");
++      expect(r).toEqual({
++        codigo: 0,
++        salida: 'Gasto 1 anotado en "Piso Lavapiés": "Compra", 10,00 €, pagado por Ana. Partes: Ana 5,00 €, Bea 3,00 € y Carlos 2,00 €.',
++      });
++      expect(leer().gastos).toEqual([
++        {
++          id: 1,
++          concepto: "Compra",
++          importeCentimos: 1000,
++          pagador: "Ana",
++          participantes: ["Ana", "Bea", "Carlos"],
++          reparto: { forma: "porcentajes", pesos: [50, 30, 20] },
++        },
++      ]);
++    });
++
++    it("Ana paga el doble que Bea", () => {
++      crearPiso();
++      expect(anotar("30,00", "--partes", "Ana=2,Bea=1")).toEqual({
++        codigo: 0,
++        salida: 'Gasto 1 anotado en "Piso Lavapiés": "Cena", 30,00 €, pagado por Carlos. Partes: Ana 20,00 € y Bea 10,00 €.',
++      });
++      expect(leer().gastos[0]).toMatchObject({ participantes: ["Ana", "Bea"], reparto: { forma: "partes", pesos: [2, 1] } });
++    });
++
++    it.each([
++      ["solo participan los de la lista", "20,00", ["--porcentajes", "Ana=75,Bea=25"], "Ana 15,00 € y Bea 5,00 €"],
++      ["un único participante con el 100 %", "12,00", ["--porcentajes", "Bea=100"], "Bea 12,00 €"],
++      ["partes que no dan céntimos exactos", "10,00", ["--partes", "Ana=2,Bea=1"], "Ana 6,67 € y Bea 3,33 €"],
++      ["el céntimo sobrante va a quien tiene mayor resto", "1,00", ["--partes", "Ana=1,Bea=2"], "Ana 0,33 € y Bea 0,67 €"],
++      ["el mayor resto manda sobre el orden alfabético", "10,01", ["--porcentajes", "Carlos=50,Bea=25,Ana=25"], "Ana 2,50 €, Bea 2,50 € y Carlos 5,01 €"],
++      ["restos empatados por orden alfabético", "10,01", ["--porcentajes", "Bea=50,Ana=50"], "Ana 5,01 € y Bea 5,00 €"],
++      ["nombres escritos de otra forma", "30,00", ["--partes", " ana = 2 , BEA=1"], "Ana 20,00 € y Bea 10,00 €"],
++      ["orden alfabético en la confirmación", "40,00", ["--partes", "Carlos=1,Ana=1,Bea=2"], "Ana 10,00 €, Bea 20,00 € y Carlos 10,00 €"],
++      ["sin opciones de reparto, a partes iguales entre todos", "10,00", [], "Ana 3,34 €, Bea 3,33 € y Carlos 3,33 €"],
++    ])("%s", (_caso, importe, opciones, partes) => {
++      crearPiso();
++      const r = anotar(importe, ...opciones);
++      expect(r.codigo).toBe(0);
++      expect(r.salida).toMatch(new RegExp(` Partes: ${partes}\\.$`));
++    });
++
++    it("las partes recalculadas del gasto guardado son las de la confirmación", () => {
++      crearPiso();
++      const r = anotar("10,00", "--partes", "Ana=2,Bea=1");
++      const [gasto] = leer().gastos;
++      const partes = partesDelGasto(gasto).map((p) => `${p.miembro} ${formatearImporte(p.centimos)}`);
++      expect(r.salida).toContain(`Partes: ${partes.join(" y ")}.`);
++      expect(cuentas("gasto", "anotar", "Piso Lavapiés", "Pan", "--importe", "3", "--pagador", "Bea").codigo).toBe(0);
++    });
++
++    it("un fichero anterior sin reparto admite un gasto por partes y conserva los anteriores", () => {
++      mkdirSync(datos, { recursive: true });
++      const antiguo = { id: 1, concepto: "Pan", importeCentimos: 300, pagador: "Ana", participantes: ["Ana", "Bea"] };
++      writeFileSync(fichero(), JSON.stringify({ nombre: "Piso Lavapiés", miembros: ["Ana", "Bea", "Carlos"], gastos: [antiguo] }));
++      expect(anotar("30", "--partes", "Ana=2,Bea=1").codigo).toBe(0);
++      expect(leer().gastos).toEqual([
++        antiguo,
++        { id: 2, concepto: "Cena", importeCentimos: 3000, pagador: "Carlos", participantes: ["Ana", "Bea"], reparto: { forma: "partes", pesos: [2, 1] } },
++      ]);
++    });
++
++    describe("errores, sin guardar nada", () => {
++      it.each([
++        [["--porcentajes", "Ana=50,Bea=40"], "Los porcentajes suman 90 % y tienen que sumar 100 %."],
++        [["--porcentajes", "Ana=50,Bea=0,Carlos=50"], 'El porcentaje de Bea tiene que ser un número entero mayor que cero: "0".'],
++        [["--porcentajes", "Ana=33,5,Bea=66,5"], 'El porcentaje de Ana tiene que ser un número entero mayor que cero: "33,5".'],
++        [["--porcentajes", "Ana=abc,Bea=100"], 'El porcentaje de Ana tiene que ser un número entero mayor que cero: "abc".'],
++        [["--porcentajes", "Ana=-50,Bea=150"], 'El porcentaje de Ana tiene que ser un número entero mayor que cero: "-50".'],
++        [["--partes", "Ana=2,Bea=0"], 'El número de partes de Bea tiene que ser un número entero mayor que cero: "0".'],
++        [["--partes", "Ana=2,Bea=1,5"], 'El número de partes de Bea tiene que ser un número entero mayor que cero: "1,5".'],
++        [["--partes", "Ana=2,Bea=uno"], 'El número de partes de Bea tiene que ser un número entero mayor que cero: "uno".'],
++        [["--porcentajes", "Ana=50,Dani=50"], '"Dani" no es miembro del grupo "Piso Lavapiés".'],
++        [["--partes", "Ana=1,ana=2"], "Ana aparece más de una vez entre los participantes."],
++        [["--partes", "Ana=1,=2"], "Hay un nombre vacío en la lista de participantes."],
++        [["--partes", "Ana=1,,Bea=2"], "Hay un nombre vacío en la lista de participantes."],
++        [["--partes", "Ana=2,Bea"], '"Bea" tiene que escribirse como Nombre=valor en --partes.'],
++      ])("%j", (opciones, mensaje) => {
++        crearPiso();
++        const antes = texto();
++        expect(anotar("10", ...opciones)).toEqual({ codigo: 1, salida: mensaje });
++        expect(texto()).toBe(antes);
++      });
++
++      it.each([
++        ["--porcentajes", "Ana=50,Bea=50", "--partes", "Ana=1,Bea=1"],
++        ["--participantes", "Ana,Bea", "--partes", "Ana=1,Bea=1"],
++        ["--participantes", "Ana,Bea", "--porcentajes", "Ana=50,Bea=50"],
++      ])("%s y %s a la vez", (...opciones) => {
++        crearPiso();
++        const antes = texto();
++        const r = anotar("10", ...opciones);
++        expect(r.codigo).toBe(1);
++        expect(r.salida).toMatch(/^Usa solo una de las opciones --participantes, --porcentajes y --partes\.\nUso: pnpm cuentas gasto anotar /);
++        expect(texto()).toBe(antes);
++      });
++
++      it("las opciones excluyentes se rechazan antes de buscar el grupo", () => {
++        const r = cuentas("gasto", "anotar", "No existe", "Cena", "--importe", "10", "--pagador", "Ana", "--partes", "Ana=1", "--porcentajes", "Ana=100");
++        expect(r.salida).toMatch(/^Usa solo una de las opciones/);
++        expect(existsSync(datos)).toBe(false);
++      });
++    });
++  });
++
+   it("escenario 13: no se puede guardar", () => {
+     crearPiso();
+     chmodSync(fichero(), 0o444);
+diff --git a/tests/gasto.test.ts b/tests/gasto.test.ts
+index eac5a79..08619b4 100644
+--- a/tests/gasto.test.ts
++++ b/tests/gasto.test.ts
+@@ -1,5 +1,14 @@
+ import { describe, expect, it } from "vitest";
+-import { anotarGasto, repartirIgual, type GrupoConGastos } from "../src/dominio/gasto.ts";
++import {
++  anotarGasto,
++  leerPeso,
++  partesDelGasto,
++  problemaDeLosPesos,
++  repartirIgual,
++  repartirPorPesos,
++  type DatosDelGasto,
++  type GrupoConGastos,
++} from "../src/dominio/gasto.ts";
+ 
+ const piso: GrupoConGastos = { nombre: "Piso Lavapiés", miembros: ["Ana", "Bea", "Carlos"], gastos: [] };
+ 
+@@ -41,6 +50,92 @@ describe("repartirIgual", () => {
+   });
+ });
+ 
++describe("repartirPorPesos", () => {
++  const centimos = (partes: { miembro: string; centimos: number }[]) => partes.map((p) => `${p.miembro} ${p.centimos}`);
++
++  it("10,00 € con partes 2 y 1: Ana 6,67 € y Bea 3,33 €", () => {
++    expect(centimos(repartirPorPesos(1000, ["Ana", "Bea"], [2, 1]))).toEqual(["Ana 667", "Bea 333"]);
++  });
++
++  it("50/30/20 de 10,00 € es exacto", () => {
++    expect(centimos(repartirPorPesos(1000, ["Ana", "Bea", "Carlos"], [50, 30, 20]))).toEqual(["Ana 500", "Bea 300", "Carlos 200"]);
++  });
++
++  it("el céntimo sobrante va a quien tiene mayor resto: 1,00 € con Ana=1, Bea=2", () => {
++    expect(centimos(repartirPorPesos(100, ["Ana", "Bea"], [1, 2]))).toEqual(["Ana 33", "Bea 67"]);
++  });
++
++  it("el mayor resto manda sobre el orden alfabético: 10,01 € con Carlos=50, Bea=25, Ana=25", () => {
++    expect(centimos(repartirPorPesos(1001, ["Carlos", "Bea", "Ana"], [50, 25, 25]))).toEqual(["Ana 250", "Bea 250", "Carlos 501"]);
++  });
++
++  it("con restos empatados decide el orden alfabético, sin mayúsculas ni tildes", () => {
++    expect(centimos(repartirPorPesos(1001, ["Bea", "Ana"], [50, 50]))).toEqual(["Ana 501", "Bea 500"]);
++    expect(centimos(repartirPorPesos(2, ["carlos", "Bea", "Ángel"], [1, 1, 1]))).toEqual(["Ángel 1", "Bea 1", "carlos 0"]);
++  });
++
++  it("las partes suman el importe y ninguna se aparta en un céntimo o más de su proporción exacta", () => {
++    const nombres = ["Ana", "Bea", "Carlos", "Dani"];
++    const juegos = [[1, 2], [3, 1, 1], [50, 30, 20], [1, 999], [7, 5, 3, 2], [33, 33, 34]];
++    for (let importe = 1; importe <= 3000; importe += 13) {
++      for (const pesos of juegos) {
++        const participantes = nombres.slice(0, pesos.length);
++        const partes = repartirPorPesos(importe, participantes, pesos);
++        expect(partes.reduce((suma, p) => suma + p.centimos, 0)).toBe(importe);
++        const suma = pesos.reduce((a, b) => a + b, 0);
++        for (const parte of partes) {
++          const exacto = (importe * (pesos[participantes.indexOf(parte.miembro)] ?? 0)) / suma;
++          expect(Math.abs(parte.centimos - exacto)).toBeLessThan(1);
++        }
++      }
++    }
++  });
++
++  it("no pierde céntimos con importes y pesos enormes", () => {
++    const importe = Number.MAX_SAFE_INTEGER;
++    const partes = repartirPorPesos(importe, ["Ana", "Bea"], [Number.MAX_SAFE_INTEGER - 1, 3]);
++    expect(partes.reduce((suma, p) => suma + BigInt(p.centimos), 0n)).toBe(BigInt(importe));
++    expect(partes.every((p) => Number.isSafeInteger(p.centimos) && p.centimos >= 0)).toBe(true);
++  });
++});
++
++describe("partesDelGasto", () => {
++  const gasto = { id: 1, concepto: "Cena", importeCentimos: 1000, pagador: "Ana", participantes: ["Ana", "Bea"] };
++
++  it("sin reparto, a partes iguales", () => {
++    expect(partesDelGasto(gasto)).toEqual(repartirIgual(1000, ["Ana", "Bea"]));
++  });
++
++  it("con reparto, según sus pesos", () => {
++    expect(partesDelGasto({ ...gasto, reparto: { forma: "partes", pesos: [2, 1] } })).toEqual(
++      repartirPorPesos(1000, ["Ana", "Bea"], [2, 1]),
++    );
++  });
++});
++
++describe("leerPeso y problemaDeLosPesos", () => {
++  it("acepta enteros mayores que cero con espacios alrededor", () => {
++    expect(leerPeso("partes", "Ana", " 2 ")).toEqual({ ok: true, peso: 2 });
++  });
++
++  it.each([
++    ["porcentajes", "Ana", "33,5", 'El porcentaje de Ana tiene que ser un número entero mayor que cero: "33,5".'],
++    ["porcentajes", "Ana", "abc", 'El porcentaje de Ana tiene que ser un número entero mayor que cero: "abc".'],
++    ["porcentajes", "Ana", "-5", 'El porcentaje de Ana tiene que ser un número entero mayor que cero: "-5".'],
++    ["partes", "Bea", "0", 'El número de partes de Bea tiene que ser un número entero mayor que cero: "0".'],
++    ["partes", "Bea", "1.5", 'El número de partes de Bea tiene que ser un número entero mayor que cero: "1.5".'],
++    ["partes", "Bea", "99999999999999999999", 'El número de partes de Bea tiene que ser un número entero mayor que cero: "99999999999999999999".'],
++  ] as const)("rechaza %s de %s = %j", (forma, miembro, texto, error) => {
++    expect(leerPeso(forma, miembro, texto)).toEqual({ ok: false, error });
++  });
++
++  it("los porcentajes tienen que sumar 100; las partes no", () => {
++    expect(problemaDeLosPesos("porcentajes", [50, 40])).toBe("Los porcentajes suman 90 % y tienen que sumar 100 %.");
++    expect(problemaDeLosPesos("porcentajes", [50, 30, 20])).toBeUndefined();
++    expect(problemaDeLosPesos("partes", [2, 1])).toBeUndefined();
++  });
++});
++
+ describe("anotarGasto", () => {
+   it("sin participantes reparte entre todos los miembros y da el id 1", () => {
+     const r = anotarGasto(piso, { concepto: "Cena", importe: "10,00", pagador: "Carlos" });
+@@ -82,4 +177,50 @@ describe("anotarGasto", () => {
+   ])("rechaza %j", (datos, error) => {
+     expect(anotarGasto(piso, datos)).toEqual({ ok: false, error });
+   });
++
++  describe("con porcentajes o partes", () => {
++    const con = (forma: "porcentajes" | "partes", ...pares: [string, string][]): DatosDelGasto => ({
++      concepto: "Cena",
++      importe: "30",
++      pagador: "Carlos",
++      reparto: { forma, entradas: pares.map(([nombre, valor]) => ({ nombre, valor })) },
++    });
++
++    it("los participantes son los de la lista, con los nombres del grupo y los pesos en su orden", () => {
++      const r = anotarGasto(piso, con("partes", [" béa ", "1"], ["ANA", " 2 "]));
++      expect(r.ok && r.gasto).toEqual({
++        id: 1,
++        concepto: "Cena",
++        importeCentimos: 3000,
++        pagador: "Carlos",
++        participantes: ["Bea", "Ana"],
++        reparto: { forma: "partes", pesos: [1, 2] },
++      });
++    });
++
++    it("guarda la forma porcentajes", () => {
++      const r = anotarGasto(piso, con("porcentajes", ["Ana", "50"], ["Bea", "30"], ["Carlos", "20"]));
++      expect(r.ok && r.gasto.reparto).toEqual({ forma: "porcentajes", pesos: [50, 30, 20] });
++    });
++
++    it("no cambia el grupo que recibe", () => {
++      anotarGasto(piso, con("partes", ["Ana", "2"]));
++      expect(piso.gastos).toEqual([]);
++    });
++
++    it("sin reparto no escribe el campo", () => {
++      const r = anotarGasto(piso, { concepto: "Cena", importe: "10", pagador: "Ana" });
++      expect(r.ok && "reparto" in r.gasto).toBe(false);
++    });
++
++    it.each([
++      [con("porcentajes", ["Ana", "50"], ["Dani", "50"]), '"Dani" no es miembro del grupo "Piso Lavapiés".'],
++      [con("partes", ["Ana", "1"], ["ana", "2"]), "Ana aparece más de una vez entre los participantes."],
++      [con("partes", ["", "1"], ["Bea", "2"]), "Hay un nombre vacío en la lista de participantes."],
++      [con("partes", ["Ana", "2"], ["bea", "0"]), 'El número de partes de Bea tiene que ser un número entero mayor que cero: "0".'],
++      [con("porcentajes", ["Ana", "50"], ["Bea", "40"]), "Los porcentajes suman 90 % y tienen que sumar 100 %."],
++    ])("rechaza %j", (datos, error) => {
++      expect(anotarGasto(piso, datos)).toEqual({ ok: false, error });
++    });
++  });
+ });

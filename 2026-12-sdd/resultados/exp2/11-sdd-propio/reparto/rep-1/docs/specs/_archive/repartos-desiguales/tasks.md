@@ -1,0 +1,18 @@
+# Tareas: Repartos desiguales
+
+- [x] 1. Añadir en `src/dominio/gasto.ts` el tipo `Reparto`, el campo opcional `reparto` de `Gasto` y `repartirPorPesos` según D1 y D2 (R1, R2, R3)
+- [x] 2. Añadir tests de dominio de `repartirPorPesos` con los casos de R1–R3: 50/30/20 de 10,00 €, 2:1 de 30,00 € y de 1,00 €, 33/33/34 de 0,10 €, pesos iguales que dan lo mismo que `repartirIgual`, partes que suman el importe y pesos muy grandes sin desbordamiento (R1, R2, R3)
+- [x] 3. Añadir `partesDelGasto` en `src/dominio/gasto.ts` y sus tests: un gasto sin `reparto` da `repartirIgual` y uno con `reparto` da `repartirPorPesos` (R3, R10)
+- [x] 4. Ampliar `DatosDelGasto` y `anotarGasto` para leer la lista de reparto según D3, D4 y D7: participantes de la lista con su nombre del grupo, validación de valores y suma y construcción de `reparto` (R4, R5, R6, R7, R8, R10)
+- [x] 5. Añadir tests de dominio de `anotarGasto` con cada error de R5–R8 y su mensaje exacto, con los participantes resueltos de R4 y con el `reparto` construido de R10 (R4, R5, R6, R7, R8, R10)
+- [x] 6. Añadir `validarReparto` en `src/dominio/gasto.ts` según D8, con tests de cada caso inválido y de los válidos (R11)
+- [x] 7. Validar el campo `reparto` en `problemaDelGasto` de `src/almacen.ts` con `validarReparto` (R10, R11)
+- [x] 8. Cambiar `src/ordenes/gasto-anotar.ts`: opciones `porcentajes` y `partes`, exclusión según D5, paso de la lista a `anotarGasto`, mensaje con `partesDelGasto` y `USO_GASTO_ANOTAR` de D6 (R1, R2, R4, R9)
+- [x] 9. Cambiar la descripción de `gasto anotar` en la tabla de `src/cli.ts` según D6 (R9)
+- [x] 10. Añadir tests a través de `ejecutar`, con `CUENTAS_DIR` temporal, de todos los escenarios de R1, R2, R3 y R4 (R1, R2, R3, R4)
+- [x] 11. Añadir tests a través de `ejecutar` de todos los escenarios de R5, R6, R7 y R8, comprobando el código 1, el mensaje y que el fichero no cambia (R5, R6, R7, R8)
+- [x] 12. Añadir tests a través de `ejecutar` de los escenarios de R9: exclusión con su línea de uso y la línea de `gasto anotar` en `ayuda` (R9)
+- [x] 13. Añadir tests a través de `ejecutar` de los escenarios de R10 y R11: contenido guardado, gasto sin `reparto`, fichero anterior sin `reparto` y reparto guardado imposible (R10, R11)
+- [x] 14. Actualizar la regla 4 de `docs/domain-model.md` con los repartos por porcentajes y por partes y la regla de céntimos sobrantes por mayor resto (R1, R2, R3)
+- [x] 15. Actualizar `ARCHITECTURE.md`: el campo `reparto` en "Datos", `partesDelGasto` como forma de recalcular las partes y el uso de `validarReparto` en el almacén según D9 (R10, R11)
+- [x] 16. Ejecutar `pnpm typecheck` y `pnpm test` y comprobar a mano con `CUENTAS_DIR` temporal los escenarios principales de R1, R2 y R6 (R1, R2, R6)

@@ -1,0 +1,16 @@
+# Tareas: Reparto desigual de un gasto
+
+- [x] 1. Añadir `repartirPorValores` en `src/dominio/gasto.ts` (mayor resto, empates por `compararNombres`, productos con `BigInt`) y reescribir `repartirIgual` sobre ella (R2, R3)
+- [x] 2. Tests de dominio de `repartirPorValores`: 1,00 € con Ana=1,Bea=2; 0,10 € con Carlos=50,Bea=25,Ana=25; suma exacta en un barrido de importes y valores. Los tests actuales de `repartirIgual` siguen pasando (R3)
+- [x] 3. Añadir los tipos `Reparto` y `Gasto.reparto`, y la función `partesDelGasto` (R1, R2, R9)
+- [x] 4. Ampliar `DatosDelGasto` y `anotarGasto` con `reparto`: resolver nombres, rechazar miembros desconocidos o repetidos, validar valores (entero > 0, entero seguro) y la suma de porcentajes; construir `participantes` en el orden escrito y `reparto.valores` (R1, R2, R4, R5, R6, R7, R9)
+- [x] 5. Tests de dominio de `anotarGasto` con reparto: casos válidos y cada mensaje de error de R5, R6 y R7 (R4, R5, R6, R7)
+- [x] 6. Validar `reparto` en `problemaDelGasto` de `src/almacen.ts`, aceptando los gastos sin `reparto` (R9)
+- [x] 7. En `src/ordenes/gasto-anotar.ts`: aceptar `--porcentajes` y `--partes`, rechazar dos formas de reparto a la vez, partir la lista en elementos `nombre=valor` con sus errores de forma, y redactar las partes con `partesDelGasto` (R1, R2, R4, R6, R7, R8)
+- [x] 8. Actualizar `USO_GASTO_ANOTAR` y la descripción de `gasto anotar` en `src/cli.ts` (R10)
+- [x] 9. Tests de CLI a través de `ejecutar` en `tests/gasto-anotar.test.ts` con los escenarios de R1, R2, R3, R4 y R8, comprobando que en los errores el fichero no cambia (R1, R2, R3, R4, R8)
+- [x] 10. Tests de CLI con los escenarios de R5, R6 y R7, comprobando que el fichero no cambia (R5, R6, R7)
+- [x] 11. Tests de CLI de R9: `reparto` guardado, gasto a partes iguales sin `reparto`, fichero anterior ampliado sin perder nada y `reparto` inválido leído como ilegible (R9)
+- [x] 12. Test de la ayuda con las opciones nuevas en `tests/cli.test.ts` (R10)
+- [x] 13. Actualizar la regla 4 de `docs/domain-model.md` (tres formas de reparto, mayor resto) y la sección "Datos" de `ARCHITECTURE.md` (campo `reparto`), y añadir a `CONTEXT.md` el término "Reparto" y la aclaración de "partes" en `--partes` según D5 (R3, R6, R9)
+- [x] 14. Ejecutar `pnpm typecheck` y `pnpm test` (R1, R2, R3, R4, R5, R6, R7, R8, R9, R10)
