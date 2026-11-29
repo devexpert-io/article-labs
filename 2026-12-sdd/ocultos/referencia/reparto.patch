@@ -1,0 +1,128 @@
+diff --git a/src/dominio/gasto.ts b/src/dominio/gasto.ts
+index 042af8d..58824d8 100644
+--- a/src/dominio/gasto.ts
++++ b/src/dominio/gasto.ts
+@@ -9,6 +9,8 @@ export interface Gasto {
+   importeCentimos: number;
+   pagador: string;
+   participantes: string[];
++  // Reparto desigual (referencia del laboratorio): un peso entero por participante, en el mismo orden.
++  pesos?: number[];
+ }
+ 
+ export interface GrupoConGastos extends Grupo {
+@@ -25,6 +27,7 @@ export interface DatosDelGasto {
+   importe: string;
+   pagador: string;
+   participantes?: readonly string[];
++  pesos?: readonly number[];
+ }
+ 
+ export type Anotacion = { ok: true; grupo: GrupoConGastos; gasto: Gasto } | { ok: false; error: string };
+@@ -38,6 +41,27 @@ export function repartirIgual(importeCentimos: number, participantes: readonly s
+   return ordenados.map((miembro, i) => ({ miembro, centimos: base + (i < sobrantes ? 1 : 0) }));
+ }
+ 
++// Reparto por pesos con el mayor resto: cada céntimo que sobra va a quien más perdió al redondear; empate alfabético.
++export function repartirPorPesos(importeCentimos: number, participantes: readonly string[], pesos: readonly number[]): Parte[] {
++  const total = pesos.reduce((a, b) => a + b, 0);
++  const filas = participantes.map((miembro, i) => {
++    const exacto = importeCentimos * (pesos[i] ?? 0);
++    return { miembro, centimos: Math.floor(exacto / total), resto: exacto % total };
++  });
++  let sobran = importeCentimos - filas.reduce((a, f) => a + f.centimos, 0);
++  const orden = [...filas].sort((a, b) => b.resto - a.resto || compararNombres(a.miembro, b.miembro));
++  for (const f of orden) {
++    if (sobran === 0) break;
++    f.centimos += 1;
++    sobran -= 1;
++  }
++  return filas.map(({ miembro, centimos }) => ({ miembro, centimos }));
++}
++
++export function partesDelGasto(gasto: Gasto): Parte[] {
++  return gasto.pesos ? repartirPorPesos(gasto.importeCentimos, gasto.participantes, gasto.pesos) : repartirIgual(gasto.importeCentimos, gasto.participantes);
++}
++
+ export function compararNombres(a: string, b: string): number {
+   const ca = claveDeNombre(a);
+   const cb = claveDeNombre(b);
+@@ -78,6 +102,7 @@ export function anotarGasto(grupo: GrupoConGastos, datos: DatosDelGasto): Anotac
+ 
+   const id = grupo.gastos.reduce((mayor, gasto) => Math.max(mayor, gasto.id), 0) + 1;
+   const gasto: Gasto = { id, concepto, importeCentimos: importe.centimos, pagador, participantes };
++  if (datos.pesos !== undefined) gasto.pesos = [...datos.pesos];
+   return { ok: true, gasto, grupo: { ...grupo, gastos: [...grupo.gastos, gasto] } };
+ }
+ 
+diff --git a/src/ordenes/gasto-anotar.ts b/src/ordenes/gasto-anotar.ts
+index ea1e4b1..589d604 100644
+--- a/src/ordenes/gasto-anotar.ts
++++ b/src/ordenes/gasto-anotar.ts
+@@ -3,7 +3,7 @@
+ import { guardarGrupo, leerGrupo, type LecturaDeGrupo } from "../almacen.ts";
+ import { leerArgumentos } from "../argumentos.ts";
+ import { formatearImporte } from "../dominio/dinero.ts";
+-import { anotarGasto, repartirIgual } from "../dominio/gasto.ts";
++import { anotarGasto, partesDelGasto } from "../dominio/gasto.ts";
+ import { normalizarNombre } from "../dominio/grupo.ts";
+ import { exito, fallo, type Contexto, type Resultado } from "./orden.ts";
+ import { enumerar } from "./texto.ts";
+@@ -12,7 +12,7 @@ export const USO_GASTO_ANOTAR =
+   'gasto anotar "<grupo>" "<concepto>" --importe 12,50 --pagador Ana [--participantes Ana,Bea]';
+ 
+ export function gastoAnotar(args: string[], contexto: Contexto): Resultado {
+-  const lectura = leerArgumentos(args, ["importe", "pagador", "participantes"]);
++  const lectura = leerArgumentos(args, ["importe", "pagador", "participantes", "porcentajes", "partes"]);
+   if (!lectura.ok) {
+     return falloDeUso(lectura.error);
+   }
+@@ -35,7 +35,29 @@ export function gastoAnotar(args: string[], contexto: Contexto): Resultado {
+   if (pagador === undefined) {
+     return falloDeUso("Falta quién pagó el gasto (--pagador).");
+   }
+-  const participantes = opciones.get("participantes")?.split(",");
++  const formas = ["participantes", "porcentajes", "partes"].filter((o) => opciones.has(o));
++  if (formas.length > 1) {
++    return falloDeUso("Usa solo una de --participantes, --porcentajes o --partes.");
++  }
++  let participantes = opciones.get("participantes")?.split(",");
++  let pesos: number[] | undefined;
++  const desigual = opciones.get("porcentajes") ?? opciones.get("partes");
++  if (desigual !== undefined) {
++    participantes = [];
++    pesos = [];
++    for (const trozo of desigual.split(",")) {
++      const m = /^(.+)=(\d+)$/.exec(trozo.trim());
++      if (m === null || Number(m[2]) <= 0) {
++        return falloDeUso(`"${trozo}" no es válido: escribe Nombre=número entero mayor que cero.`);
++      }
++      participantes.push(m[1] ?? "");
++      pesos.push(Number(m[2]));
++    }
++    if (opciones.has("porcentajes")) {
++      const suma = pesos.reduce((a, b) => a + b, 0);
++      if (suma !== 100) return fallo(`Los porcentajes suman ${suma} % y tienen que sumar 100 %.`);
++    }
++  }
+ 
+   let leido: LecturaDeGrupo;
+   try {
+@@ -50,7 +72,7 @@ export function gastoAnotar(args: string[], contexto: Contexto): Resultado {
+     return fallo(`El grupo "${normalizarNombre(nombreDelGrupo)}" no se puede leer: ${leido.detalle}.`);
+   }
+ 
+-  const anotacion = anotarGasto(leido.grupo, { concepto, importe, pagador, participantes });
++  const anotacion = anotarGasto(leido.grupo, { concepto, importe, pagador, participantes, ...(pesos ? { pesos } : {}) });
+   if (!anotacion.ok) {
+     return fallo(anotacion.error);
+   }
+@@ -62,7 +84,7 @@ export function gastoAnotar(args: string[], contexto: Contexto): Resultado {
+     return fallo(`No se pudo guardar el gasto en ${contexto.carpetaDeDatos}: ${detalle(error)}.`);
+   }
+ 
+-  const partes = repartirIgual(gasto.importeCentimos, gasto.participantes).map(
++  const partes = partesDelGasto(gasto).map(
+     (parte) => `${parte.miembro} ${formatearImporte(parte.centimos)}`,
+   );
+   return exito(

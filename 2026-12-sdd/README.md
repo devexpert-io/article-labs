@@ -29,14 +29,14 @@ Propuesto por Nino el 28-nov, que lo enseña así en la sesión 2 de AI Expert. 
 | # | Método | Familia | Versión | Cómo se ejecuta |
 |---|---|---|---|---|
 | 1 | Prompt directo | línea base | — | El encargo tal cual |
-| 2 | Plan mode | plan efímero | nativo | `--permission-mode plan`, el usuario simulado aprueba el plan y sigue en modo normal |
-| 3 | Grilling + spec | entrevista | mattpocock/skills v1.3.2 | `grill-with-docs` (la versión para código: `grill-me` es para usos sin código) y después `to-spec`, implementación en una sesión nueva desde la spec |
+| 2 | Plan mode | plan efímero | nativo | `--permission-mode plan`, el usuario simulado aprueba el plan y sigue en modo normal. En modo `-p` no hay `ExitPlanMode`: el agente escribe el plan, dice que espera el visto bueno y no toca nada |
+| 3 | Grilling + spec | entrevista | mattpocock/skills v1.3.2 | Plugin cargado desde el tag. `/setup-matt-pocock-skills` una vez por proyecto (issues en markdown local, lo que recomienda), y en la misma sesión la cadena que documenta: `/grill-with-docs`, `/to-spec`, `/to-tickets` e `/implement-spec` (implementa con subagentes) |
 | 4 | `feature-spec` sola | SDD ligero sin entrevista | harness-starter e578779 | El encargo como entrada de `feature_list.json`, spec con la skill (no pregunta: resuelve con lo que hay en el repo), implementación en una sesión nueva desde la spec |
-| 5 | OpenSpec | SDD de referencia | v2.2.0 | Su router `/openspec`: proponer, aplicar y archivar |
-| 6 | ODD de Gentle-AI | proceso orgánico | v5.1.0 | Instalado para Claude Code, el encargo en lenguaje natural sin pedir ningún flujo |
-| 7 | Compound engineering | plan que crece y aprendizaje | v3.38.3 | `/ce-brainstorm`, `/ce-plan`, `/ce-work` y `/ce-compound` |
+| 5 | OpenSpec | SDD de referencia | v2.2.0 | `openspec init --tools claude --scope project` y el perfil por defecto: `/openspec-propose`, `/openspec-apply-change` y `/openspec-archive-change` |
+| 6 | ODD de Gentle-AI | proceso orgánico | v5.1.0 | `gentle-ai install --agent claude-code --scope workspace` con el preset por defecto (ODD en `.claude/CLAUDE.md`, persona Gentleman, skills, agentes de revisión, hooks, MCP de Engram 3.7.2 y Context7). El encargo en lenguaje natural sin pedir ningún flujo |
+| 7 | Compound engineering | plan que crece y aprendizaje | v3.39.0 (salió el 29-nov, se mide con la última) | Plugin con `--plugin-dir` desde el tag. `/ce-brainstorm`, `/ce-plan`, `/ce-work` y `/ce-compound` en la misma sesión |
 | 8 | `/goal` | resultado verificable | nativo | El encargo como objetivo con su condición de parada, escrita solo con lo que dice el encargo |
-| 9 | Development-Driven Specs | spec destilada al final | idea de [ensemble](https://github.com/waywardgeek/ensemble) | Ronda 1 con el agente, se destila `SPEC.md`, y un agente nuevo reimplementa desde `SPEC.md` sobre la semilla. Se mide la ronda 2 |
+| 9 | Development-Driven Specs | spec destilada al final | idea de [ensemble](https://github.com/waywardgeek/ensemble) | Ronda 1 con el agente, se destila `SPEC.md` (el usuario simulado la revisa como cualquier spec), y un agente nuevo reimplementa desde `SPEC.md` sobre la semilla. Se corrige la ronda 2, y la ronda 1 queda guardada. El coste suma las dos |
 | 10 | `build-brief` + `feature-spec` (método DevExpert completo) | entrevista + SDD ligero | harness-starter e578779 | `build-brief` en modo feature significativa (pregunta de una en una, con respuesta recomendada, y actualiza `domain-model.md` y `risks-and-open-questions.md`), después la entrada de `feature_list.json`, `feature-spec` e implementación en una sesión nueva |
 | 11 | SDD propio (experimento 1) | SDD hecho a medida | skills generadas en el experimento 1 | `sdd-propose`, revisión, `sdd-apply` y `sdd-archive` |
 
@@ -60,6 +60,17 @@ Las decisiones, sus respuestas y los tests se escriben en `ocultos/` antes del p
 ### El usuario simulado
 
 Los métodos que preguntan (plan, grilling, `build-brief`, SDD propio, OpenSpec, ODD, compound) reciben respuestas de un usuario simulado: Sonnet 5.5 con la hoja de decisiones del encargo. Solo responde a lo que se le pregunta y con la respuesta de la hoja. Lo que no está en la hoja se responde "decide tú", y se cuenta. Aprueba los planes y las specs sin pedir cambios, salvo que contradigan la hoja. Así todos los métodos reciben la misma información y nadie recibe lo que no pide.
+
+Detalle (`runner/usuario.py`, fijado tras dos pilotos el 29-nov):
+
+- Lee el último mensaje del agente y los markdown nuevos o cambiados desde su respuesta anterior: lo que una persona abriría para revisar. Esas líneas se cuentan como lectura humana.
+- **Solo corrige antes de que haya código.** Si un plan, una spec o un resumen previo contradice la hoja, corrige ese punto (y no añade lo que el documento no dice). Cuando el agente ya ha implementado, no corrige nada: se mide lo que entrega cada método a la primera. En el primer piloto corregía también el resultado final, y así todos los métodos acababan igual.
+- **Sabe en qué fase está cada paso** (definir, implementar, cerrar o todo). En las de definir aprueba sin pedir que implemente: en el primer piloto, su "sí, adelante" hacía que el agente implementara en el paso de la spec y el resto del flujo del método se quedaba sin trabajo.
+- Una decisión "sale a la luz" si el agente la pregunta o la escribe en un plan o spec que el usuario revisa antes del código (respondida o corregida). Si no, se resuelve en silencio, y los tests ocultos dicen si acertó.
+
+### Entorno de cada ejecución
+
+Además del aislamiento del laboratorio de skills: pnpm 12 instala antes de cada script y cambia a la versión de `packageManager`, y las dos cosas escriben en el home, que en la caja es de solo lectura. En el primer piloto `pnpm test` fallaba y los agentes tiraban de `npx`. Se desactivan con `pnpm_config_verify_deps_before_run=false` y `pnpm_config_manage_package_manager_versions=false` (la semilla ya trae `node_modules`), y las cachés van a la carpeta de la ejecución. El runner espera si la ventana de 5 horas de la suscripción pasa del 70 %.
 
 ### Repeticiones y total
 

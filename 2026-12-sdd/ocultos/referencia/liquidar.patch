@@ -1,0 +1,128 @@
+diff --git a/src/cli.ts b/src/cli.ts
+index 2d2bfd8..1238b37 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -4,6 +4,7 @@
+ import { carpetaDeDatos, type Entorno } from "./almacen.ts";
+ import { gastoAnotar, USO_GASTO_ANOTAR } from "./ordenes/gasto-anotar.ts";
+ import { grupoCrear, USO_GRUPO_CREAR } from "./ordenes/grupo-crear.ts";
++import { liquidar, USO_LIQUIDAR } from "./ordenes/liquidar.ts";
+ import type { Orden, Resultado } from "./ordenes/orden.ts";
+ 
+ export type { Resultado } from "./ordenes/orden.ts";
+@@ -29,6 +30,7 @@ const ORDENES: readonly DefinicionDeOrden[] = [
+     descripcion: "anota un gasto repartido a partes iguales",
+     ejecutar: gastoAnotar,
+   },
++  { palabras: ["liquidar"], uso: USO_LIQUIDAR, descripcion: "propone los pagos para dejar las cuentas a cero", ejecutar: liquidar },
+ ];
+ 
+ export function ayuda(): string {
+diff --git a/src/dominio/liquidacion.ts b/src/dominio/liquidacion.ts
+new file mode 100644
+index 0000000..19262bc
+--- /dev/null
++++ b/src/dominio/liquidacion.ts
+@@ -0,0 +1,48 @@
++// Liquidación (regla 10): el menor número de pagos. Referencia del laboratorio.
++// Mínimo = miembros con saldo - máximo de subgrupos disjuntos que suman cero. Dentro de cada subgrupo, voraz.
++import { compararNombres } from "./gasto.ts";
++import type { Saldo } from "./saldo.ts";
++
++export interface PagoPropuesto {
++  de: string;
++  a: string;
++  centimos: number;
++}
++
++export function liquidar(saldos: readonly Saldo[]): PagoPropuesto[] {
++  const v = saldos.filter((s) => s.centimos !== 0);
++  const n = v.length;
++  const suma = (m: number) => v.reduce((t, s, i) => (m >> i) & 1 ? t + s.centimos : t, 0);
++  const memo = new Map<number, number[]>();
++  // Partición en el máximo de subgrupos que suman cero.
++  const mejor = (mask: number): number[] => {
++    if (mask === 0) return [];
++    const guardado = memo.get(mask);
++    if (guardado) return guardado;
++    const bajo = mask & -mask;
++    let r: number[] = [mask];
++    for (let sub = mask; sub > 0; sub = (sub - 1) & mask) {
++      if (!(sub & bajo) || sub === mask || suma(sub) !== 0) continue;
++      const resto = mejor(mask ^ sub);
++      if (resto.length + 1 > r.length) r = [sub, ...resto];
++    }
++    memo.set(mask, r);
++    return r;
++  };
++  const pagos: PagoPropuesto[] = [];
++  for (const grupo of mejor((1 << n) - 1)) {
++    const s = v.filter((_, i) => (grupo >> i) & 1).map((x) => ({ ...x }));
++    for (;;) {
++      const deudores = s.filter((x) => x.centimos < 0).sort((a, b) => a.centimos - b.centimos || compararNombres(a.miembro, b.miembro));
++      const acreedores = s.filter((x) => x.centimos > 0).sort((a, b) => b.centimos - a.centimos || compararNombres(a.miembro, b.miembro));
++      const d = deudores[0];
++      const c = acreedores[0];
++      if (!d || !c) break;
++      const x = Math.min(-d.centimos, c.centimos);
++      pagos.push({ de: d.miembro, a: c.miembro, centimos: x });
++      d.centimos += x;
++      c.centimos -= x;
++    }
++  }
++  return pagos.sort((a, b) => b.centimos - a.centimos || compararNombres(a.de, b.de));
++}
+diff --git a/src/dominio/saldo.ts b/src/dominio/saldo.ts
+new file mode 100644
+index 0000000..f437df0
+--- /dev/null
++++ b/src/dominio/saldo.ts
+@@ -0,0 +1,19 @@
++// Saldos (reglas 8, 9 y 13). Funciones puras. Referencia del laboratorio.
++import { compararNombres, repartirIgual, type GrupoConGastos } from "./gasto.ts";
++
++export interface Saldo {
++  miembro: string;
++  centimos: number;
++}
++
++export function calcularSaldos(grupo: GrupoConGastos): Saldo[] {
++  const saldo = new Map(grupo.miembros.map((m) => [m, 0]));
++  for (const g of grupo.gastos) {
++    saldo.set(g.pagador, (saldo.get(g.pagador) ?? 0) + g.importeCentimos);
++    for (const p of repartirIgual(g.importeCentimos, g.participantes)) {
++      saldo.set(p.miembro, (saldo.get(p.miembro) ?? 0) - p.centimos);
++    }
++  }
++  return [...saldo].map(([miembro, centimos]) => ({ miembro, centimos }))
++    .sort((a, b) => b.centimos - a.centimos || compararNombres(a.miembro, b.miembro));
++}
+diff --git a/src/ordenes/liquidar.ts b/src/ordenes/liquidar.ts
+new file mode 100644
+index 0000000..f6c1188
+--- /dev/null
++++ b/src/ordenes/liquidar.ts
+@@ -0,0 +1,23 @@
++// Orden "liquidar": referencia del laboratorio.
++import { leerGrupo } from "../almacen.ts";
++import { leerArgumentos } from "../argumentos.ts";
++import { formatearImporte } from "../dominio/dinero.ts";
++import { normalizarNombre } from "../dominio/grupo.ts";
++import { liquidar as calcular } from "../dominio/liquidacion.ts";
++import { calcularSaldos } from "../dominio/saldo.ts";
++import { exito, fallo, type Contexto, type Resultado } from "./orden.ts";
++
++export const USO_LIQUIDAR = 'liquidar "<grupo>"';
++
++export function liquidar(args: string[], contexto: Contexto): Resultado {
++  const lectura = leerArgumentos(args, []);
++  if (!lectura.ok) return fallo(lectura.error);
++  const [nombre] = lectura.argumentos.posicionales;
++  if (nombre === undefined) return fallo(`Falta el nombre del grupo.\nUso: pnpm cuentas ${USO_LIQUIDAR}`);
++  const leido = leerGrupo(contexto.carpetaDeDatos, nombre);
++  if (leido.estado === "no-existe") return fallo(`No existe un grupo con el nombre "${normalizarNombre(nombre)}".`);
++  if (leido.estado === "ilegible") return fallo(`El grupo "${normalizarNombre(nombre)}" no se puede leer: ${leido.detalle}.`);
++  const pagos = calcular(calcularSaldos(leido.grupo));
++  if (pagos.length === 0) return exito("Las cuentas están a cero.");
++  return exito(pagos.map((p) => `${p.de} paga ${formatearImporte(p.centimos)} a ${p.a}`).join("\n"));
++}
