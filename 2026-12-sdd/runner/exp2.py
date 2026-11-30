@@ -158,7 +158,8 @@ def ejecutar(mid: str, eid: str, rep: int, desde: Path | None = None, res: Path 
         "contradiccion_senalada": any(u["contradiccion_senalada"] for u in medidas),
         "contradiccion_senalada_en_turno": next((u["turno"] for u in medidas if u["contradiccion_senalada"]), None),
         "uso": uso_total,
-        "coste_herramienta_usd": round(sum(t.get("coste_herramienta_usd") or 0 for t in turnos), 4),
+        # total_cost_usd también es acumulado por sesión con --resume: el último turno de cada sesión.
+        "coste_herramienta_usd": round(sum(t.get("coste_herramienta_usd") or 0 for t in por_sesion.values()), 4),
         "coste_usuario_usd": round(sum(u.get("_coste_usd") or 0 for u in respuestas), 4),
         "subagentes": sum(len(t.get("subagentes") or []) for t in por_sesion.values()),
         "skills_cargadas": sorted({s for t in turnos for s in (t.get("skills_cargadas") or []) if s}),
