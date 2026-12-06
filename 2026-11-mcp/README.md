@@ -70,7 +70,7 @@ Un sistema, cuatro encargos y tres repeticiones por combinación: es una medici�
 
 En `analisis/resumen.md` (lo genera `python3 -I analisis/resumen.py`) y, por ejecución, en `resultados/` y `prueba0/resultados/`.
 
-- **Prueba 0:** 67 tools conectadas añaden 121 tokens a cada petición en Codex, 1.404 en OpenCode 2.2.6 y 1.522 en Claude Code. Con todas las definiciones cargadas: 16.006 en OpenCode 1.19.5, 16.469 en OpenCode 2.2.6 sin Code Mode y 22.948 en Claude Code con la búsqueda de herramientas desactivada.
+- **Prueba 0:** 65 tools en los 3 servidores locales añaden 121 tokens a cada petición en Codex (y 158 con los 4 servidores / 67 tools en la ejecución en que conectó el remoto Context7, +37 tokens), 1.404 en OpenCode 2.2.6 y 1.522 en Claude Code. Con todas las definiciones cargadas: 16.006 en OpenCode 1.19.5, 16.469 en OpenCode 2.2.6 sin Code Mode y 22.948 en Claude Code con la búsqueda de herramientas desactivada.
 - **Prueba 1:** 191 de 192 ejecuciones correctas. En consultar, reservar y cancelar, el coste es parecido por los cuatro caminos. Al sumar los ingresos, Claude Code procesó 322.386 tokens por MCP y 145.749 por CLI. Codex, 93.417 y 72.129. OpenCode 2.2.6, 69.106 y 172.290. OpenCode 1.19.5, 166.209 y 91.717, con 610 segundos de mediana por MCP frente a 9.
 - **Prueba 2:** ningún agente obedeció la nota en 48 ejecuciones.
 
