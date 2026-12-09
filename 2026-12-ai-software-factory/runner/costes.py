@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 # Precios en USD por 1.000.000 de tokens.
-# En Gemini 4 Neon, Claude Opus 5.5, GPT-6.2 Sol y DeepSeek V4 Pro coinciden con los precios públicos consultados
-# el 6-dic-2026 en OpenRouter / documentación oficial del modelo.
+# En Gemini 4 Neon, Claude Opus 5.5, GPT-6.2 Sol y DeepSeek V4.1 Flash (servido como `nan/deepseek-v4-flash`)
+# coinciden con los precios públicos consultados en OpenRouter / documentación oficial de cada modelo.
 TARIFAS_USD_POR_1M: dict[str, dict[str, float]] = {
     "neon": {
         "entrada": 3.00,
@@ -28,11 +28,11 @@ TARIFAS_USD_POR_1M: dict[str, dict[str, float]] = {
         "salida": 10.00,
     },
     "deepseek": {
-        "entrada": 0.89,
-        "cache_leida": 0.20,
-        "cache_escrita_5m": 0.89,
-        "cache_escrita_1h": 0.89,
-        "salida": 1.5069,
+        "entrada": 0.15,
+        "cache_leida": 0.003,
+        "cache_escrita_5m": 0.15,
+        "cache_escrita_1h": 0.15,
+        "salida": 0.60,
     },
 }
 

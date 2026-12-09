@@ -41,7 +41,7 @@ PERFILES = {
     },
     "deepseek": {
         "herramienta": "opencode",
-        "modelo": "nan/deepseek-v4-pro",
+        "modelo": "nan/deepseek-v4-flash",
         "proveedor": "nan",
         "env_key": "NAN_API_KEY",
     },
@@ -116,7 +116,16 @@ PROVEEDOR_NAN = {
                     "cache_write": 0.89,
                 },
             },
-            "deepseek-v4-flash": {"name": "DeepSeek V4 Flash"},
+            "deepseek-v4-flash": {
+                "name": "DeepSeek V4.1 Flash",
+                "reasoning": True,
+                "cost": {
+                    "input": 0.15,
+                    "output": 0.60,
+                    "cache_read": 0.003,
+                    "cache_write": 0.15,
+                },
+            },
         },
     }
 }
@@ -254,7 +263,7 @@ def comando(
         env.update({"HOME": str(aux / "home-codex"), "CODEX_HOME": str(propio)})
         return cmd, env
 
-    # OpenCode (Gemini 4 Neon o DeepSeek V4 Pro)
+    # OpenCode (Gemini 4 Neon o DeepSeek V4.1 Flash)
     env_key = spec["env_key"]
     clave = os.environ.get(env_key or "")
     if not clave:
